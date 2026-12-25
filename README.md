@@ -1,6 +1,7 @@
-# Todo Agent
+# todo-agent
 
-A productivity dashboard with PostgreSQL task storage and a Groq-powered assistant. Tasks can be added, edited, listed, and sorted in chat. Deletion requires a confirmation and the confirmation expires after five minutes.
+A productivity dashboard for managing tasks with calendar views, search, and CSV export. Built with Next.js, PostgreSQL, and a Groq-powered assistant for task management.
+Tasks can be added, edited, listed, and sorted in chat. Deletion requires a confirmation and the confirmation expires after five minutes.
 
 ## Set up PostgreSQL
 
