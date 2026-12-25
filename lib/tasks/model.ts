@@ -1,0 +1,40 @@
+import { z } from "zod";
+
+export const taskPriorities = ["Urgent", "High", "Medium", "Low"] as const;
+export const taskStatuses = ["To do", "In progress", "Done"] as const;
+export const taskSortFields = ["title", "priority", "due", "status"] as const;
+
+const Priority = z.enum(taskPriorities);
+const Status = z.enum(taskStatuses);
+const Due = z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.literal("")]);
+
+const taskFields = z.object({
+  title: z.string().trim().min(1).max(200),
+  priority: Priority,
+  due: Due,
+  status: Status,
+  tag: z.string().trim().max(40),
+  notes: z.string().trim().max(500),
+});
+
+export const TaskInput = taskFields
+  .partial({ priority: true, due: true, status: true, tag: true, notes: true })
+  .strict();
+
+export const TaskPatch = taskFields.partial().strict();
+
+export type Task = z.infer<typeof taskFields> & {
+  id: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string;
+};
+
+export type DeleteConfirmation = {
+  token: string;
+  taskId: string;
+  title: string;
+};
+
+export type TaskSortBy = (typeof taskSortFields)[number];
+export type SortDirection = "ascending" | "descending";
