@@ -292,6 +292,7 @@
 .auth-error { margin: 0; color: #b42318; font-size: 13px; }
 .auth-switch { margin: 20px 0 0; color: #68748a; font-size: 14px; }
 .auth-switch button { padding: 0; border: 0; background: none; color: #345fa8; font-weight: 700; cursor: pointer; }
+.auth-link { color: #345fa8; font-weight: 700; }
 .profile-menu { position: relative; }
 .profile-trigger { display: flex; min-height: 40px; align-items: center; gap: 8px; padding: 3px 10px 3px 4px; border: 1px solid rgba(255,255,255,.45); border-radius: 24px; background: rgba(255,255,255,.94); color: var(--ink); cursor: pointer; }
 .profile-avatar { display: grid; width: 32px; height: 32px; flex: none; place-items: center; border-radius: 50%; background: #706b9b; color: #fff; font-size: 13px; font-weight: 700; }

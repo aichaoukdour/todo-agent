@@ -7,7 +7,7 @@ Tasks can be added, edited, listed, and sorted in chat, with optional due dates 
 
 For the supplied local Compose setup, copy `.env.example` to `.env` and `.env.local.example` to `.env.local`. Use the same local password in both files, then set your Groq key in `.env.local`.
 
-The Compose service reads its PostgreSQL settings from `.env`:
+The Compose service reads its PostgreSQL settings from `.env`. It uses the local `postgres:15-alpine` image on host port `5433`:
 
 ```env
 POSTGRES_USER=myuser
@@ -15,7 +15,7 @@ POSTGRES_PASSWORD=your-local-password
 POSTGRES_DB=mydatabase
 ```
 
-The app uses `DATABASE_URL` from `.env.local`. For a hosted PostgreSQL database, replace it with the provider's connection string and use the SSL option required by that provider. Keep `.env` and `.env.local` private; only the example files belong in Git.
+The app uses `DATABASE_URL` from `.env.local` (the local Compose URL uses `127.0.0.1:5433`). For a hosted PostgreSQL database, replace it with the provider's connection string and use the SSL option required by that provider. Keep `.env` and `.env.local` private; only the example files belong in Git.
 
 Authentication uses Better Auth and the same PostgreSQL database. Set `BETTER_AUTH_URL` to the app origin and `BETTER_AUTH_SECRET` to a random secret with at least 32 characters in `.env.local`. Use an HTTPS origin for production. The app supports email/password registration and sign-in; passwords must be at least 12 characters. Better Auth stores password hashes, users, and sessions in PostgreSQL.
 
@@ -31,7 +31,7 @@ This applies the task, Better Auth, task ownership, and scheduled-time migration
 npm run db:assign-legacy -- your-email@example.com
 ```
 
-Email verification and password reset need a configured email sender and are not enabled yet. Rate limiting is enabled with Better Auth's in-process storage, which fits a single app instance; multiple instances will need shared rate-limit storage.
+Password reset is available from the sign-in screen. It sends a one-hour reset link through Resend. Set `RESEND_API_KEY` and `RESET_EMAIL_FROM` in `.env.local`; Resend requires the sender domain to be verified. After changing these values, restart the app. Email verification is not enabled. Rate limiting is enabled with Better Auth's in-process storage, which fits a single app instance; multiple instances will need shared rate-limit storage.
 
 ## Import existing tasks
 
