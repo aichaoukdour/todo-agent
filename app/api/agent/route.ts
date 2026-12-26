@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { ZodError, z } from "zod";
 import { runAgent } from "../../../lib/agent";
 import { confirmDelete } from "../../../lib/tools";
+import { getSessionUser } from "../../../lib/session";
 
 export const dynamic = "force-dynamic";
 
@@ -24,10 +25,15 @@ const RequestBody = z
 
 export async function POST(request: Request) {
   try {
+    const user = await getSessionUser();
+    if (!user) {
+      return NextResponse.json({ error: "Sign in to use the task assistant." }, { status: 401 });
+    }
+
     const body = RequestBody.parse(await request.json());
 
     if (body.confirmationToken) {
-      const deleted = await confirmDelete(body.confirmationToken);
+      const deleted = await confirmDelete(user.id, body.confirmationToken);
       if (!deleted) {
         return NextResponse.json(
           { error: "This delete confirmation expired or is no longer valid." },
@@ -46,7 +52,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const result = await runAgent(body.messages);
+    const result = await runAgent(user.id, body.messages);
     return NextResponse.json(result);
   } catch (error) {
     if (error instanceof ZodError) {

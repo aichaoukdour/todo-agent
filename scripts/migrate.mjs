@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import nextEnv from "@next/env";
 import { Pool } from "pg";
@@ -10,15 +10,19 @@ if (!process.env.DATABASE_URL) {
   throw new Error("Set DATABASE_URL before running database migrations.");
 }
 
-const migrationPath = fileURLToPath(
-  new URL("../db/migrations/001_create_tasks.sql", import.meta.url)
+const migrationsDirectory = fileURLToPath(
+  new URL("../db/migrations/", import.meta.url)
 );
-const migration = await readFile(migrationPath, "utf8");
+const migrationFiles = (await readdir(migrationsDirectory))
+  .filter((file) => /^\d+_.+\.sql$/.test(file))
+  .sort();
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
 try {
-  await pool.query(migration);
-  console.log("PostgreSQL schema is ready.");
+  for (const file of migrationFiles) {
+    await pool.query(await readFile(new URL(`../db/migrations/${file}`, import.meta.url), "utf8"));
+    console.log(`Applied ${file}.`);
+  }
 } finally {
   await pool.end();
 }

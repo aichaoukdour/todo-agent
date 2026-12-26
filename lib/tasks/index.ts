@@ -8,6 +8,4 @@ export {
   taskStatuses,
   type DeleteConfirmation,
   type Task,
-  type TaskSortBy,
-  type SortDirection,
 } from "./model";

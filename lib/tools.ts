@@ -48,6 +48,7 @@ export const taskTools: ChatCompletionTool[] = [
           title: { type: "string", description: "The task title" },
           priority: { type: "string", enum: [...taskPriorities] },
           due: { type: "string", description: "Due date as YYYY-MM-DD, or empty" },
+          time: { type: "string", description: "Optional local scheduled time as HH:MM in 24-hour format, or empty" },
           status: { type: "string", enum: [...taskStatuses] },
           tag: { type: "string", description: "Task category label" },
           notes: { type: "string" },
@@ -69,6 +70,7 @@ export const taskTools: ChatCompletionTool[] = [
           title: { type: "string" },
           priority: { type: "string", enum: [...taskPriorities] },
           due: { type: "string", description: "YYYY-MM-DD or empty" },
+          time: { type: "string", description: "Scheduled time as HH:MM in 24-hour format, or empty to clear it" },
           status: { type: "string", enum: [...taskStatuses] },
           tag: { type: "string", description: "Task category label" },
           notes: { type: "string" },
@@ -111,27 +113,32 @@ export const taskTools: ChatCompletionTool[] = [
 ];
 
 export async function runTaskTool(
+  ownerId: string,
   name: string,
   input: unknown
-): Promise<{ result: unknown; confirmation?: DeleteConfirmation }> {
+): Promise<{
+  result: unknown;
+  confirmation?: DeleteConfirmation;
+  taskOrder?: string[];
+}> {
   switch (name) {
     case "list_tasks":
-      return { result: await getTasks() };
+      return { result: await getTasks(ownerId) };
 
     case "add_task":
-      return { result: await addTask(TaskInput.parse(input)) };
+      return { result: await addTask(ownerId, TaskInput.parse(input)) };
 
     case "update_task": {
       const { id, ...patch } = UpdateInput.parse(input);
-      const task = await updateTask(id, TaskPatch.parse(patch));
+      const task = await updateTask(ownerId, id, TaskPatch.parse(patch));
       return { result: task ? { updated: task } : { error: "Task not found" } };
     }
 
     case "request_delete_confirmation": {
       const { id } = DeleteInput.parse(input);
-      const task = (await getTasks()).find((item) => item.id === id);
+      const task = (await getTasks(ownerId)).find((item) => item.id === id);
       if (!task) return { result: { error: "Task not found" } };
-      const confirmation = await prepareDelete(task);
+      const confirmation = await prepareDelete(ownerId, task);
       return {
         result: {
           confirmation_required: true,
@@ -145,7 +152,11 @@ export async function runTaskTool(
 
     case "sort_tasks": {
       const { by, direction } = SortInput.parse(input);
-      return { result: { sorted: await sortTasks(by, direction), by, direction } };
+      const sortedTasks = await sortTasks(ownerId, by, direction);
+      return {
+        result: { sorted: sortedTasks, by, direction },
+        taskOrder: sortedTasks.map((task) => task.id),
+      };
     }
 
     default:
@@ -154,7 +165,8 @@ export async function runTaskTool(
 }
 
 export async function confirmDelete(
+  ownerId: string,
   token: string
 ): Promise<Pick<Task, "id" | "title"> | null> {
-  return confirmDeleteInDatabase(token);
+  return confirmDeleteInDatabase(ownerId, token);
 }

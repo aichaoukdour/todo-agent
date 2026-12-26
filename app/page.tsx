@@ -1,6 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { AuthPanel } from "./auth-panel";
+import { ProfileMenu } from "./profile-menu";
+import { authClient } from "../lib/auth-client";
 import "./tasks.css";
 
 type Task = {
@@ -8,6 +11,7 @@ type Task = {
   title: string;
   priority: "Urgent" | "High" | "Medium" | "Low";
   due: string;
+  time: string;
   status: "To do" | "In progress" | "Done";
   tag: string;
   notes: string;
@@ -28,17 +32,11 @@ type ChatMessage = {
   confirmation?: Confirmation;
 };
 
-type ActivityEvent = {
-  task: Task;
-  type: "created" | "updated" | "completed";
-  date: Date;
-};
-
-type DayActivity = {
-  key: string;
-  label: string;
-  created: number;
-  completed: number;
+type AgentResponse = {
+  message: string;
+  error?: string;
+  confirmation?: Confirmation;
+  taskOrder?: string[];
 };
 
 const initialMessages: ChatMessage[] = [
@@ -49,20 +47,24 @@ const initialMessages: ChatMessage[] = [
   },
 ];
 
-const priorities: Task["priority"][] = ["Urgent", "High", "Medium", "Low"];
 const WATER_GOAL_ML = 4000;
 const WATER_STORAGE_KEY = "todo-agent-water-intake";
+
+function applyTaskOrder(tasks: Task[], taskOrder: string[] | null): Task[] {
+  if (!taskOrder) return tasks;
+
+  const positionById = new Map(taskOrder.map((id, index) => [id, index]));
+  return [...tasks].sort((left, right) => {
+    const leftPosition = positionById.get(left.id) ?? Number.MAX_SAFE_INTEGER;
+    const rightPosition = positionById.get(right.id) ?? Number.MAX_SAFE_INTEGER;
+    return leftPosition - rightPosition || left.id.localeCompare(right.id);
+  });
+}
 
 const localDateKey = (date: Date) => {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${date.getFullYear()}-${month}-${day}`;
-};
-
-const timestampDateKey = (value: string) => {
-  if (!value) return "";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : localDateKey(date);
 };
 
 const formatDate = (date: string) =>
@@ -74,34 +76,16 @@ const formatDate = (date: string) =>
       })
     : "-";
 
-const formatActivityDate = (date: Date) => {
-  const today = new Date();
-  const yesterday = new Date();
-  yesterday.setDate(yesterday.getDate() - 1);
-  const day = localDateKey(date);
-  if (day === localDateKey(today)) return `Today, ${date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
-  if (day === localDateKey(yesterday)) return `Yesterday, ${date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
-  return date.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+const formatTime = (time: string) => {
+  if (!time) return "";
+  const [hours, minutes] = time.split(":").map(Number);
+  const period = hours >= 12 ? "PM" : "AM";
+  return `${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${period}`;
 };
 
-function getActivityEvent(task: Task): ActivityEvent | null {
-  const createdAt = task.createdAt ? new Date(task.createdAt) : null;
-  const updatedAt = task.updatedAt ? new Date(task.updatedAt) : null;
-  const completedAt = task.completedAt ? new Date(task.completedAt) : null;
-  const valid = (date: Date | null): date is Date =>
-    date !== null && !Number.isNaN(date.getTime());
-
-  if (valid(completedAt) && (!valid(updatedAt) || completedAt >= updatedAt)) {
-    return { task, type: "completed", date: completedAt };
-  }
-  if (valid(updatedAt) && (!valid(createdAt) || updatedAt > createdAt)) {
-    return { task, type: "updated", date: updatedAt };
-  }
-  if (valid(createdAt)) return { task, type: "created", date: createdAt };
-  return null;
-}
-
 export default function Page() {
+  const { data: session, isPending: sessionPending } = authClient.useSession();
+  const sessionUserId = session?.user.id;
   const [tasks, setTasks] = useState<Task[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -117,18 +101,16 @@ export default function Page() {
   const [showAssistantPanel, setShowAssistantPanel] = useState(false);
   const [waterEntries, setWaterEntries] = useState<number[]>([]);
   const [waterDay, setWaterDay] = useState(() => localDateKey(new Date()));
-  const [greeting, setGreeting] = useState("Welcome back");
-  const [timerSeconds, setTimerSeconds] = useState(30 * 60);
-  const [timerRunning, setTimerRunning] = useState(false);
   const chatLogRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
+  const taskOrderRef = useRef<string[] | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (requestedOrder?: string[]) => {
     try {
       const response = await fetch("/api/tasks");
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Request failed");
-      setTasks(result.tasks);
+      setTasks(applyTaskOrder(result.tasks, requestedOrder ?? taskOrderRef.current));
       setError("");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load tasks");
@@ -138,18 +120,13 @@ export default function Page() {
   }, []);
 
   useEffect(() => {
-    void load();
-  }, [load]);
+    if (sessionUserId) void load();
+  }, [load, sessionUserId]);
 
   useEffect(() => {
     const log = chatLogRef.current;
     if (log) log.scrollTop = log.scrollHeight;
   }, [messages, agentBusy]);
-
-  useEffect(() => {
-    const hour = new Date().getHours();
-    setGreeting(hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening");
-  }, []);
 
   useEffect(() => {
     try {
@@ -179,20 +156,6 @@ export default function Page() {
     return () => window.clearInterval(interval);
   }, [waterDay]);
 
-  useEffect(() => {
-    if (!timerRunning) return;
-    const interval = window.setInterval(() => {
-      setTimerSeconds((current) => {
-        return Math.max(0, current - 1);
-      });
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [timerRunning]);
-
-  useEffect(() => {
-    if (timerSeconds === 0) setTimerRunning(false);
-  }, [timerSeconds]);
-
   async function sendCommand(text: string) {
     const content = text.trim();
     if (!content || agentBusy) return;
@@ -214,7 +177,7 @@ export default function Page() {
           })),
         }),
       });
-      const result = await response.json();
+      const result = (await response.json()) as AgentResponse;
       if (!response.ok) throw new Error(result.error ?? "The agent request failed");
 
       setMessages((current) => [
@@ -225,7 +188,8 @@ export default function Page() {
           ...(result.confirmation ? { confirmation: result.confirmation } : {}),
         },
       ]);
-      await load();
+      if (result.taskOrder) taskOrderRef.current = result.taskOrder;
+      await load(result.taskOrder);
     } catch (cause) {
       setMessages((current) => [
         ...current,
@@ -313,11 +277,12 @@ export default function Page() {
   }
 
   function exportSummary() {
-    const headers = ["Task", "Priority", "Due", "Status", "Category", "Notes"];
+    const headers = ["Task", "Priority", "Due", "Time", "Status", "Category", "Notes"];
     const rows = tasks.map((task) => [
       task.title,
       task.priority,
       task.due,
+      task.time,
       task.status,
       task.tag,
       task.notes,
@@ -355,23 +320,6 @@ export default function Page() {
     localStorage.setItem(WATER_STORAGE_KEY, JSON.stringify({ date: currentDay, entries: next }));
   }
 
-  function toggleTimer() {
-    if (timerSeconds === 0) {
-      setTimerSeconds(30 * 60);
-      setTimerRunning(true);
-      return;
-    }
-    setTimerRunning((running) => !running);
-  }
-
-  function submitQuickAdd(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const value = (event.currentTarget.elements.namedItem("quick-task") as HTMLInputElement).value;
-    if (!value.trim()) return;
-    void sendCommand(`Add a task: ${value.trim()}`);
-    event.currentTarget.reset();
-  }
-
   const today = localDateKey(new Date());
   const waterTotal = waterEntries.reduce((sum, amount) => sum + amount, 0);
   const waterPercent = Math.min(100, Math.round((waterTotal / WATER_GOAL_ML) * 100));
@@ -385,53 +333,10 @@ export default function Page() {
       .some((value) => value.toLocaleLowerCase().includes(needle));
     return matchesCategory && matchesSearch;
   });
-  const inProgressCount = tasks.filter((task) => task.status === "In progress").length;
   const dueTodayCount = tasks.filter(
     (task) => task.due === today && task.status !== "Done"
   ).length;
-  const completedCount = tasks.filter((task) => task.status === "Done").length;
 
-  const priorityCounts = priorities.map((priority) => ({
-    priority,
-    count: tasks.filter((task) => task.priority === priority).length,
-  }));
-  const maxPriorityCount = Math.max(1, ...priorityCounts.map((item) => item.count));
-
-  const deadlineEnd = new Date();
-  deadlineEnd.setDate(deadlineEnd.getDate() + 14);
-  const deadlineEndKey = localDateKey(deadlineEnd);
-  const deadlines = tasks
-    .filter(
-      (task) =>
-        task.status !== "Done" &&
-        task.due &&
-        task.due <= deadlineEndKey
-    )
-    .sort((left, right) => left.due.localeCompare(right.due));
-
-  const recentActivity = tasks
-    .map(getActivityEvent)
-    .filter((event): event is ActivityEvent => event !== null)
-    .sort((left, right) => right.date.getTime() - left.date.getTime())
-    .slice(0, 6);
-
-  const weekDays: DayActivity[] = Array.from({ length: 7 }, (_, index) => {
-    const date = new Date();
-    date.setHours(0, 0, 0, 0);
-    date.setDate(date.getDate() - (6 - index));
-    const key = localDateKey(date);
-    return {
-      key,
-      label: date.toLocaleDateString("en-US", { weekday: "short" }),
-      created: tasks.filter((task) => timestampDateKey(task.createdAt) === key).length,
-      completed: tasks.filter((task) => timestampDateKey(task.completedAt) === key).length,
-    };
-  });
-  const maxDailyActivity = Math.max(
-    1,
-    ...weekDays.flatMap((day) => [day.created, day.completed])
-  );
-  const hasWeeklyActivity = weekDays.some((day) => day.created || day.completed);
   const monthStart = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1);
   const calendarStart = new Date(monthStart);
   calendarStart.setDate(1 - ((monthStart.getDay() + 6) % 7));
@@ -449,7 +354,10 @@ export default function Page() {
   });
   const selectedDayTasks = tasks
     .filter((task) => task.due === selectedCalendarDay)
-    .sort((left, right) => left.priority.localeCompare(right.priority));
+    .sort((left, right) =>
+      (left.time || "99:99").localeCompare(right.time || "99:99") ||
+      left.priority.localeCompare(right.priority)
+    );
   const selectedDate = new Date(`${selectedCalendarDay}T00:00:00`);
   const mondayOffset = (selectedDate.getDay() + 6) % 7;
   const plannerStart = new Date(selectedDate);
@@ -464,7 +372,10 @@ export default function Page() {
       date,
       key,
       inMonth: date.getMonth() === selectedDate.getMonth(),
-      tasks: tasks.filter((task) => task.due === key).sort((a, b) => a.priority.localeCompare(b.priority)),
+      tasks: tasks.filter((task) => task.due === key).sort((a, b) =>
+        (a.time || "99:99").localeCompare(b.time || "99:99") ||
+        a.priority.localeCompare(b.priority)
+      ),
     };
   });
   const plannerTitle = calendarView === "Daily"
@@ -472,8 +383,12 @@ export default function Page() {
     : calendarView === "Weekly"
       ? `${plannerDays[0]?.date.toLocaleDateString("en-US", { month: "short", day: "numeric" })} – ${plannerDays[6]?.date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
       : selectedDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
-  const timerMinutes = String(Math.floor(timerSeconds / 60)).padStart(2, "0");
-  const timerRemainder = String(timerSeconds % 60).padStart(2, "0");
+
+  if (sessionPending) {
+    return <main className="auth-screen"><p role="status">Checking your session…</p></main>;
+  }
+
+  if (!session) return <AuthPanel />;
 
   return (
     <div className="app dashboard-app">
@@ -498,6 +413,7 @@ export default function Page() {
               ))}
             </nav>
             <div className="tf-top-actions">
+              <ProfileMenu name={session.user.name} email={session.user.email} />
               <span className="tf-connection"><i className={error ? "offline" : ""} />{error ? "Offline" : loading ? "Loading" : "Database connected"}</span>
               <button className="tf-export" type="button" onClick={generatePlan} disabled={agentBusy}>Plan today</button>
               <button className="tf-export" type="button" onClick={exportSummary} disabled={!tasks.length}>Export CSV</button>
@@ -563,7 +479,7 @@ export default function Page() {
                       <div className="tf-side-title"><h2>{selectedCalendarDay === today ? "Today’s tasks" : formatDate(selectedCalendarDay)}</h2><span>{selectedDayTasks.length}</span></div>
                       {selectedDayTasks.length ? selectedDayTasks.slice(0, 6).map((task) => (
                         <button className={`tf-side-task ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" onClick={() => void sendCommand(`Set task ${task.id} to ${task.status === "Done" ? "To do" : "Done"}.`)}>
-                          <i className={`tf-task-dot ${task.priority.toLowerCase()}`} /><span>{task.title}</span><b>{task.status === "Done" ? "✓" : "○"}</b>
+                          <i className={`tf-task-dot ${task.priority.toLowerCase()}`} /><span>{task.title}</span>{task.time && <small>{formatTime(task.time)}</small>}<b>{task.status === "Done" ? "✓" : "○"}</b>
                         </button>
                       )) : <p className="tf-muted-note">No tasks due on this date.</p>}
                     </section>
@@ -588,13 +504,13 @@ export default function Page() {
                           <div className="tf-day-events">
                             {day.tasks.length ? day.tasks.map((task) => (
                               <button type="button" key={task.id} className={`tf-event-card event-${taskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} onClick={() => void sendCommand(`Set task ${task.id} to ${task.status === "Done" ? "To do" : "Done"}.`)} title={`${task.title} · ${task.priority} · ${task.status}`}>
-                                <strong>{task.title}</strong><span>{task.priority} · {task.status}</span>
+                                <strong>{task.title}</strong><span>{task.time ? `${formatTime(task.time)} · ` : ""}{task.priority} · {task.status}</span>
                               </button>
                             )) : <span className="tf-no-events">No tasks</span>}
                           </div>
                         </div>
                       ))}
-                      {calendarView === "Monthly" && <><div className="tf-month-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day}>{day}</span>)}</div>{plannerDays.map((day) => <div key={day.key} className={`tf-month-day ${day.inMonth ? "" : "outside"} ${day.key === today ? "is-today" : ""} ${day.key === selectedCalendarDay ? "is-selected" : ""}`} onClick={() => setSelectedCalendarDay(day.key)}><button type="button" onClick={() => setSelectedCalendarDay(day.key)}>{day.date.getDate()}</button>{day.tasks.map((task) => <button className={`tf-month-event event-${taskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" title={task.title} onClick={() => void sendCommand(`Set task ${task.id} to ${task.status === "Done" ? "To do" : "Done"}.`)}><strong>{task.title}</strong><span>{task.priority} · {task.status}</span></button>)}</div>)}</>}
+                      {calendarView === "Monthly" && <><div className="tf-month-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day}>{day}</span>)}</div>{plannerDays.map((day) => <div key={day.key} className={`tf-month-day ${day.inMonth ? "" : "outside"} ${day.key === today ? "is-today" : ""} ${day.key === selectedCalendarDay ? "is-selected" : ""}`} onClick={() => setSelectedCalendarDay(day.key)}><button type="button" onClick={() => setSelectedCalendarDay(day.key)}>{day.date.getDate()}</button>{day.tasks.map((task) => <button className={`tf-month-event event-${taskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" title={`${task.title}${task.time ? ` · ${formatTime(task.time)}` : ""}`} onClick={() => void sendCommand(`Set task ${task.id} to ${task.status === "Done" ? "To do" : "Done"}.`)}><strong>{task.title}</strong><span>{task.time ? `${formatTime(task.time)} · ` : ""}{task.priority} · {task.status}</span></button>)}</div>)}</>}
                     </div>
                     {!tasks.some((task) => task.due) && <div className="tf-empty-calendar">No due dates yet. Add a due date to place a task on this calendar.</div>}
                   </section>
@@ -603,13 +519,13 @@ export default function Page() {
                 <section className={`tf-bottom-grid tf-work-grid ${showTasksPanel !== showAssistantPanel ? "single-panel" : ""}`} hidden={!showTasksPanel && !showAssistantPanel}>
                   <article className="dashboard-card task-list-card" id="all-tasks" hidden={!showTasksPanel}>
                     <div className="tf-section-heading"><div><p className="tf-kicker">TASK DATABASE</p><h2>All tasks</h2></div><input className="tf-search" type="search" value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} placeholder="Search tasks" aria-label="Search tasks" /><span>{visibleTasks.length} shown</span></div>
-                    <div className="tf-table-scroll"><table><thead><tr><th aria-label="Complete" /><th>Task</th><th>Priority</th><th>Due date</th><th>Status</th><th>Category</th></tr></thead><tbody>{visibleTasks.map((task) => <tr key={task.id} className={task.status === "Done" ? "done" : ""}><td><input type="checkbox" checked={task.status === "Done"} disabled={agentBusy} onChange={() => void sendCommand(`Set task ${task.id} to ${task.status === "Done" ? "To do" : "Done"}.`)} aria-label={`Mark ${task.title} ${task.status === "Done" ? "to do" : "done"}`} /></td><td className="task-title">{task.title}</td><td><span className={`pill p-${task.priority.replace(" ", "")}`}>{task.priority}</span></td><td>{formatDate(task.due)}</td><td><span className={`pill s-${task.status.replace(" ", "")}`}>{task.status}</span></td><td>{task.tag || "-"}</td></tr>)}</tbody></table>{!visibleTasks.length && <div className="empty">{tasks.length ? "No tasks match this search or list." : "No tasks yet. Add one with the assistant."}</div>}</div>
+                    <div className="tf-table-scroll"><table><thead><tr><th aria-label="Complete" /><th>Task</th><th>Priority</th><th>Due date</th><th>Time</th><th>Status</th><th>Category</th></tr></thead><tbody>{visibleTasks.map((task) => <tr key={task.id} className={task.status === "Done" ? "done" : ""}><td><input type="checkbox" checked={task.status === "Done"} disabled={agentBusy} onChange={() => void sendCommand(`Set task ${task.id} to ${task.status === "Done" ? "To do" : "Done"}.`)} aria-label={`Mark ${task.title} ${task.status === "Done" ? "to do" : "done"}`} /></td><td className="task-title">{task.title}</td><td><span className={`pill p-${task.priority.replace(" ", "")}`}>{task.priority}</span></td><td>{formatDate(task.due)}</td><td>{task.time ? formatTime(task.time) : "-"}</td><td><span className={`pill s-${task.status.replace(" ", "")}`}>{task.status}</span></td><td>{task.tag || "-"}</td></tr>)}</tbody></table>{!visibleTasks.length && <div className="empty">{tasks.length ? "No tasks match this search or list." : "No tasks yet. Add one with the assistant."}</div>}</div>
                   </article>
 
                   <section className="chat-panel tf-chat" id="chat-assistant" aria-label="AI task assistant" hidden={!showAssistantPanel}>
                     <div className="chat-heading"><div className="agent-mark">A</div><div><h2>AI assistant</h2><p>Groq + PostgreSQL</p></div><span className="online-dot" /></div>
                     <div className="chat-log" ref={chatLogRef} aria-live="polite">{messages.map((message, index) => <div className={`chat-message ${message.role === "user" ? "from-user" : "from-assistant"}`} key={`${message.role}-${index}`}><p>{message.content}</p>{message.confirmation && <div className="delete-confirmation"><p>Delete “{message.confirmation.title}”?</p><div><button className="confirm-button" type="button" disabled={agentBusy} onClick={() => void confirmDeletion(message.confirmation as Confirmation)}>Confirm delete</button><button className="cancel-button" type="button" disabled={agentBusy} onClick={() => cancelDeletion(message.confirmation!.token)}>Cancel</button></div></div>}</div>)}{agentBusy && <div className="typing">Working on it...</div>}</div>
-                    <form className="chat-form" onSubmit={submitChat}><label className="visually-hidden" htmlFor="chat-command">Message the AI assistant</label><textarea id="chat-command" ref={chatInputRef} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Ask, add, update, or sort tasks..." rows={2} maxLength={2000} disabled={agentBusy} /><button type="submit" disabled={agentBusy || !draft.trim()}>Send</button><span>Deletes always need your confirmation.</span></form>
+                    <form className="chat-form" onSubmit={submitChat}><label className="visually-hidden" htmlFor="chat-command">Message the AI assistant</label><textarea id="chat-command" ref={chatInputRef} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Ask, add tasks with dates or times, update, or sort..." rows={2} maxLength={2000} disabled={agentBusy} /><button type="submit" disabled={agentBusy || !draft.trim()}>Send</button><span>Deletes always need your confirmation.</span></form>
                   </section>
                 </section>
               </>

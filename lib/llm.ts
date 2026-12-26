@@ -1,11 +1,11 @@
 import "server-only";
 import Groq from "groq-sdk";
 
-export type LLMProvider = "groq" | "gemini" | "ollama";
+type LLMProvider = "groq" | "gemini" | "ollama";
 
 const providerNames: LLMProvider[] = ["groq", "gemini", "ollama"];
 
-export function getLLMProvider(): LLMProvider {
+function getLLMProvider(): LLMProvider {
   const configured = process.env.LLM_PROVIDER ?? "groq";
   if (!providerNames.includes(configured as LLMProvider)) {
     throw new Error("LLM_PROVIDER must be groq, gemini, or ollama");

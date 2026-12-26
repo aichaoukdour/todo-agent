@@ -8,10 +8,12 @@
     "start": "next start",
     "lint": "eslint",
     "db:migrate": "node scripts/migrate.mjs",
+    "db:assign-legacy": "node scripts/assign-legacy-tasks.mjs",
     "db:import": "node scripts/import-csv.mjs",
     "db:import-sheet": "node scripts/import-google-sheet.mjs"
   },
   "dependencies": {
+    "better-auth": "^1.7.32",
     "groq-sdk": "^1.6.0",
     "next": "16.5.3",
     "pg": "^8.23.1",

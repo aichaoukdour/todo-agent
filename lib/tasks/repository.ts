@@ -14,6 +14,7 @@ type TaskRow = {
   title: string;
   priority: Task["priority"];
   due: string | null;
+  time: string;
   status: Task["status"];
   tag: string;
   notes: string;
@@ -23,9 +24,23 @@ type TaskRow = {
 };
 
 const taskColumns = `
-  id::text, title, priority, due::text, status, tag, notes,
+  id::text, title, priority, due::text,
+  COALESCE(TO_CHAR(scheduled_time, 'HH24:MI'), '') AS time,
+  status, tag, notes,
   created_at, updated_at, completed_at
 `;
+
+function getTodayInParis(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Paris",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const value = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((part) => part.type === type)?.value ?? "";
+  return `${value("year")}-${value("month")}-${value("day")}`;
+}
 
 function mapTaskRow(row: TaskRow): Task {
   return {
@@ -33,6 +48,7 @@ function mapTaskRow(row: TaskRow): Task {
     title: row.title,
     priority: row.priority,
     due: row.due ?? "",
+    time: row.time,
     status: row.status,
     tag: row.tag,
     notes: row.notes,
@@ -42,23 +58,29 @@ function mapTaskRow(row: TaskRow): Task {
   };
 }
 
-export async function getTasks(): Promise<Task[]> {
+export async function getTasks(ownerId: string): Promise<Task[]> {
   const result = await getPool().query<TaskRow>(
-    `SELECT ${taskColumns} FROM tasks ORDER BY id`
+    `SELECT ${taskColumns} FROM tasks WHERE owner_id = $1 ORDER BY id`,
+    [ownerId]
   );
   return result.rows.map(mapTaskRow);
 }
 
-export async function addTask(input: Infer<typeof TaskInput>): Promise<Task> {
+export async function addTask(
+  ownerId: string,
+  input: Infer<typeof TaskInput>
+): Promise<Task> {
   const result = await getPool().query<TaskRow>(
-    `INSERT INTO tasks (title, priority, due, status, tag, notes, completed_at)
-     VALUES ($1, $2, NULLIF($3, '')::date, $4, $5, $6,
-       CASE WHEN $4 = 'Done' THEN NOW() ELSE NULL END)
+    `INSERT INTO tasks (owner_id, title, priority, due, scheduled_time, status, tag, notes, completed_at)
+     VALUES ($1, $2, $3, NULLIF($4, '')::date, NULLIF($5, '')::time, $6, $7, $8,
+       CASE WHEN $6 = 'Done' THEN NOW() ELSE NULL END)
      RETURNING ${taskColumns}`,
     [
+      ownerId,
       input.title,
       input.priority ?? "Medium",
-      input.due ?? "",
+      input.due || (input.time ? getTodayInParis() : ""),
+      input.time ?? "",
       input.status ?? "To do",
       input.tag ?? "",
       input.notes ?? "",
@@ -68,6 +90,7 @@ export async function addTask(input: Infer<typeof TaskInput>): Promise<Task> {
 }
 
 export async function updateTask(
+  ownerId: string,
   taskId: string,
   patch: Infer<typeof TaskPatch>
 ): Promise<Task | null> {
@@ -83,6 +106,15 @@ export async function updateTask(
   if (patch.due !== undefined) {
     values.push(patch.due);
     assignments.push(`due = NULLIF($${values.length}, '')::date`);
+    if (!patch.due && patch.time === undefined) assignments.push("scheduled_time = NULL");
+  }
+  if (patch.time !== undefined) {
+    if (patch.time && patch.due === undefined) {
+      values.push(getTodayInParis());
+      assignments.push(`due = COALESCE(due, $${values.length}::date)`);
+    }
+    values.push(patch.time);
+    assignments.push(`scheduled_time = NULLIF($${values.length}, '')::time`);
   }
   if (patch.status !== undefined) {
     addAssignment("status", patch.status);
@@ -96,10 +128,10 @@ export async function updateTask(
   if (patch.notes !== undefined) addAssignment("notes", patch.notes);
   assignments.push("updated_at = NOW()");
 
-  values.push(taskId);
+  values.push(taskId, ownerId);
   const result = await getPool().query<TaskRow>(
     `UPDATE tasks SET ${assignments.join(", ")}
-     WHERE id::text = $${values.length}
+     WHERE id::text = $${values.length - 1} AND owner_id = $${values.length}
      RETURNING ${taskColumns}`,
     values
   );
@@ -107,6 +139,7 @@ export async function updateTask(
 }
 
 export async function sortTasks(
+  ownerId: string,
   by: TaskSortBy,
   direction: SortDirection
 ): Promise<Task[]> {
@@ -119,8 +152,9 @@ export async function sortTasks(
   const order = direction === "ascending" ? "ASC" : "DESC";
   const nullOrdering = by === "due" ? " NULLS LAST" : "";
   const result = await getPool().query<TaskRow>(
-    `SELECT ${taskColumns} FROM tasks
-     ORDER BY ${sortExpressions[by]} ${order}${nullOrdering}, id`
+    `SELECT ${taskColumns} FROM tasks WHERE owner_id = $1
+     ORDER BY ${sortExpressions[by]} ${order}${nullOrdering}, id`,
+    [ownerId]
   );
   return result.rows.map(mapTaskRow);
 }
