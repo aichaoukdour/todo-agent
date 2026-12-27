@@ -4,7 +4,7 @@ import { getGroqClient, getModel } from "./llm";
 import { runTaskTool, taskTools } from "./tools";
 import type { DeleteConfirmation } from "./tasks";
 import {
-  getApplicationTimeZone,
+  getDateInTimeZone,
   getCurrentDateInTimeZone,
 } from "./application-timezone.mjs";
 
@@ -16,9 +16,10 @@ export type AgentResult = {
   taskSort?: { by: "title" | "priority" | "due" | "status"; direction: "ascending" | "descending" };
 };
 
-function createSystemPrompt(today: string, timeZone: string): string {
+function createSystemPrompt(today: string, tomorrow: string, yesterday: string, timeZone: string): string {
   return `You are the task assistant for a PostgreSQL-backed task list.
-Today's date is ${today} in the ${timeZone} timezone.
+The user's timezone is ${timeZone}. Today is ${today}, tomorrow is ${tomorrow}, and yesterday was ${yesterday} in that timezone.
+Interpret today, tomorrow, yesterday, and other relative calendar dates using the user's local calendar in this timezone. Do not calculate relative dates by adding fixed 24-hour durations across daylight-saving changes.
 When a user gives a clock time for a task, save it in the task time field as HH:MM in 24-hour format. If a time is given without a date, use today's date. Keep the time when editing other task fields; clear it only when the user asks to remove or change the time.
 For due-date questions, compare task dates with today's date: a task is due today when its due date equals today's date, overdue when its due date is earlier and its status is not Done, and upcoming when its due date is later.
 When asked what is due today, identify today's tasks separately from overdue tasks. Do not describe an upcoming task as due today or an overdue task as due tomorrow.
@@ -32,14 +33,20 @@ Keep replies brief and clear. Do not invent tasks or task data.`;
 
 export async function runAgent(
   ownerId: string,
+  timeZone: string,
   messagesFromUser: AgentMessage[]
 ): Promise<AgentResult> {
   let taskSort: AgentResult["taskSort"];
-  const timeZone = getApplicationTimeZone();
+  const today = getCurrentDateInTimeZone(timeZone);
   const messages: ChatCompletionMessageParam[] = [
     {
       role: "system",
-      content: createSystemPrompt(getCurrentDateInTimeZone(timeZone), timeZone),
+      content: createSystemPrompt(
+        today,
+        getDateInTimeZone(timeZone, 1),
+        getDateInTimeZone(timeZone, -1),
+        timeZone
+      ),
     },
     ...messagesFromUser.map((message) => ({
       role: message.role,
@@ -85,7 +92,7 @@ export async function runAgent(
       };
       try {
         const args = JSON.parse(toolCall.function.arguments || "{}");
-        result = await runTaskTool(ownerId, toolCall.function.name, args);
+        result = await runTaskTool(ownerId, timeZone, toolCall.function.name, args);
       } catch (error) {
         result = {
           result: {

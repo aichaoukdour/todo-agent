@@ -1,10 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { runMigrations } from "../scripts/migration-runner.mjs";
 
 function createClient(initialHistory = [], failOnSql = null) {
   const queries = [];
-  const history = new Set(initialHistory);
+  const history = new Map(
+    initialHistory.map((item) =>
+      typeof item === "string" ? [item, null] : [item.filename, item.checksum]
+    )
+  );
   return {
     queries,
     history,
@@ -12,8 +17,10 @@ function createClient(initialHistory = [], failOnSql = null) {
     async query(sql, values = []) {
       const normalized = sql.trim();
       queries.push({ sql: normalized, values });
-      if (normalized.startsWith("SELECT filename FROM schema_migrations")) {
-        return { rows: [...history].map((filename) => ({ filename })) };
+      if (normalized.startsWith("SELECT filename, checksum FROM schema_migrations")) {
+        return {
+          rows: [...history].map(([filename, checksum]) => ({ filename, checksum })),
+        };
       }
       if (normalized.startsWith("SELECT EXISTS")) {
         return { rows: [{ has_primary_key: true }] };
@@ -28,6 +35,12 @@ function createClient(initialHistory = [], failOnSql = null) {
               column_default: null,
             },
             {
+              column_name: "checksum",
+              data_type: "text",
+              is_nullable: "YES",
+              column_default: null,
+            },
+            {
               column_name: "applied_at",
               data_type: "timestamp with time zone",
               is_nullable: "NO",
@@ -36,8 +49,14 @@ function createClient(initialHistory = [], failOnSql = null) {
           ],
         };
       }
+      if (normalized.startsWith("UPDATE schema_migrations SET checksum")) {
+        const [filename, checksum] = values;
+        if (history.get(filename) !== null) return { rowCount: 0, rows: [] };
+        history.set(filename, checksum);
+        return { rowCount: 1, rows: [] };
+      }
       if (normalized.startsWith("INSERT INTO schema_migrations")) {
-        history.add(values[0]);
+        history.set(values[0], values[1]);
         return { rows: [] };
       }
       if (normalized === failOnSql) {
@@ -65,7 +84,12 @@ test("baselines a verified schema without executing its migration SQL", async ()
     inspect
   );
 
-  assert.deepEqual([...client.history], ["001_existing.sql"]);
+  assert.equal(
+    client.history.get("001_existing.sql"),
+    createHash("sha256")
+      .update("CREATE TABLE tasks (id bigint)", "utf8")
+      .digest("hex")
+  );
   assert.equal(
     client.queries.some(({ sql }) => sql === "CREATE TABLE tasks (id bigint)"),
     false
@@ -92,7 +116,16 @@ test("skips recorded migrations and transactionally applies unrecorded SQL", asy
 
   await runMigrations(client, migrations, inspect);
 
-  assert.ok(client.history.has("002_new.sql"));
+  assert.equal(
+    client.history.get("001_existing.sql"),
+    createHash("sha256").update("SELECT should_not_run", "utf8").digest("hex")
+  );
+  assert.equal(
+    client.history.get("002_new.sql"),
+    createHash("sha256")
+      .update("CREATE TABLE new_table (id bigint)", "utf8")
+      .digest("hex")
+  );
   const statements = client.queries.map(({ sql }) => sql);
   const migrationPosition = statements.indexOf("CREATE TABLE new_table (id bigint)");
   assert.ok(migrationPosition > statements.indexOf("BEGIN"));
@@ -117,6 +150,30 @@ test("rolls back a failed migration without recording it and releases the lock",
   assert.ok(client.queries.some(({ sql: query }) => query === "ROLLBACK"));
   assert.ok(
     client.queries.some(({ sql: query }) => query.startsWith("SELECT pg_advisory_unlock"))
+  );
+});
+
+test("detects changes to the SQL of an already-applied migration", async () => {
+  const originalSql = "CREATE TABLE tasks (id bigint)";
+  const changedSql = "CREATE TABLE tasks (id bigint, title text)";
+  const client = createClient([
+    {
+      filename: "001_existing.sql",
+      checksum: createHash("sha256").update(originalSql, "utf8").digest("hex"),
+    },
+  ]);
+
+  await assert.rejects(
+    runMigrations(
+      client,
+      [migration("001_existing.sql", changedSql)],
+      async () => completed
+    ),
+    /has changed since it was applied/
+  );
+  assert.equal(
+    client.queries.some(({ sql }) => sql === changedSql),
+    false
   );
 });
 

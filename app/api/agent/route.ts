@@ -64,7 +64,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const result = await runAgent(user.id, body.messages);
+    const result = await runAgent(user.id, user.timezone, body.messages);
     return NextResponse.json(result);
   } catch (error) {
     if (error instanceof ZodError) {

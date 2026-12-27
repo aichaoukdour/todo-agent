@@ -11,7 +11,7 @@ import {
 } from "./model";
 import { isValidDateRange } from "./date-validation.mjs";
 import { resolveScheduleUpdate } from "./schedule-update.mjs";
-import { getCurrentApplicationDate } from "../application-timezone.mjs";
+import { getCurrentDateInTimeZone } from "../application-timezone.mjs";
 
 type TaskRow = {
   id: string;
@@ -124,7 +124,7 @@ export async function getTasks(
   };
 }
 
-export async function getTaskStats(ownerId: string): Promise<TaskStats> {
+export async function getTaskStats(ownerId: string, timeZone: string): Promise<TaskStats> {
   const result = await getPool().query<{
     total_tasks: string;
     open_tasks: string;
@@ -149,7 +149,7 @@ export async function getTaskStats(ownerId: string): Promise<TaskStats> {
        ), '[]'::json) AS categories
      FROM tasks
      WHERE owner_id = $1`,
-    [ownerId, getCurrentApplicationDate()]
+    [ownerId, getCurrentDateInTimeZone(timeZone)]
   );
   const stats = result.rows[0];
   return {
@@ -189,7 +189,8 @@ export async function getTaskById(ownerId: string, taskId: string): Promise<Task
 
 export async function addTask(
   ownerId: string,
-  input: Infer<typeof TaskInput>
+  input: Infer<typeof TaskInput>,
+  timeZone: string
 ): Promise<Task> {
   const result = await getPool().query<TaskRow>(
     `INSERT INTO tasks (owner_id, title, priority, due, scheduled_time, status, tag, notes, completed_at)
@@ -200,7 +201,7 @@ export async function addTask(
       ownerId,
       input.title,
       input.priority ?? "Medium",
-      input.due || (input.time ? getCurrentApplicationDate() : ""),
+      input.due || (input.time ? getCurrentDateInTimeZone(timeZone) : ""),
       input.time ?? "",
       input.status ?? "To do",
       input.tag ?? "",
@@ -213,7 +214,8 @@ export async function addTask(
 export async function updateTask(
   ownerId: string,
   taskId: string,
-  patch: Infer<typeof TaskPatch>
+  patch: Infer<typeof TaskPatch>,
+  timeZone: string
 ): Promise<Task | null> {
   const assignments: string[] = [];
   const values: string[] = [];
@@ -224,7 +226,7 @@ export async function updateTask(
   const schedule = resolveScheduleUpdate(
     patch.due,
     patch.time,
-    getCurrentApplicationDate()
+    getCurrentDateInTimeZone(timeZone)
   );
 
   if (patch.title !== undefined) addAssignment("title", patch.title);

@@ -158,6 +158,15 @@ const checks = {
     ],
     indexes: {},
   },
+  "007_add_user_timezone.sql": {
+    columns: {
+      user: {
+        timezone: column("text", { default: "'Africa/Casablanca'::text" }),
+      },
+    },
+    constraints: [],
+    indexes: {},
+  },
 };
 
 function normalizeSql(value) {

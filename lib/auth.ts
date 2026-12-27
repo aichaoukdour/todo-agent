@@ -1,5 +1,7 @@
 import "server-only";
-import { betterAuth } from "better-auth";
+import { betterAuth, type BetterAuthOptions } from "better-auth";
+import { z } from "zod";
+import { DEFAULT_APPLICATION_TIME_ZONE, isValidIanaTimeZone } from "./application-timezone.mjs";
 import { getPool } from "./db";
 import { sendEmail } from "./email";
 
@@ -9,7 +11,7 @@ if (!secret || secret.length < 32) {
   throw new Error("Set BETTER_AUTH_SECRET to a random value of at least 32 characters.");
 }
 
-export const auth = betterAuth({
+export const authOptions = {
   database: getPool(),
   secret,
   baseURL: process.env.BETTER_AUTH_URL ?? "http://localhost:3000",
@@ -25,6 +27,19 @@ export const auth = betterAuth({
         subject: "Reset your Todo Agent password",
         text: `We received a request to reset your Todo Agent password. Use this link within one hour:\n\n${url}\n\nIf you did not request this, you can ignore this email.`,
       });
+    },
+  },
+  user: {
+    additionalFields: {
+      timezone: {
+        type: "string",
+        required: true,
+        defaultValue: DEFAULT_APPLICATION_TIME_ZONE,
+        validator: {
+          input: z.string().refine(isValidIanaTimeZone, "Enter a valid IANA timezone."),
+          output: z.string().refine(isValidIanaTimeZone, "Stored timezone is invalid."),
+        },
+      },
     },
   },
   emailVerification: {
@@ -55,4 +70,6 @@ export const auth = betterAuth({
       secure: process.env.NODE_ENV === "production",
     },
   },
-});
+} satisfies BetterAuthOptions;
+
+export const auth = betterAuth(authOptions);

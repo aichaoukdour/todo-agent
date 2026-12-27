@@ -2,45 +2,46 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   DEFAULT_APPLICATION_TIME_ZONE,
-  getApplicationTimeZone,
-  getCurrentApplicationDate,
+  getCurrentDateInTimeZone,
+  getDateInTimeZone,
+  isValidIanaTimeZone,
 } from "../lib/application-timezone.mjs";
 
-const originalTimeZone = process.env.APP_TIME_ZONE;
-
-test.afterEach(() => {
-  if (originalTimeZone === undefined) {
-    delete process.env.APP_TIME_ZONE;
-  } else {
-    process.env.APP_TIME_ZONE = originalTimeZone;
-  }
-});
-
-test("defaults to Africa/Casablanca", () => {
-  delete process.env.APP_TIME_ZONE;
-
-  assert.equal(getApplicationTimeZone(), DEFAULT_APPLICATION_TIME_ZONE);
+test("uses the documented default timezone for users without a configured timezone", () => {
   assert.equal(
-    getCurrentApplicationDate(new Date("2026-07-01T23:30:00.000Z")),
+    getCurrentDateInTimeZone(DEFAULT_APPLICATION_TIME_ZONE, new Date("2026-07-01T23:30:00.000Z")),
     "2026-07-02"
   );
 });
 
-test("uses APP_TIME_ZONE when configured", () => {
-  process.env.APP_TIME_ZONE = "UTC";
+test("the same instant has different local dates for users in different timezones", () => {
+  const now = new Date("2026-06-01T00:30:00.000Z");
 
-  assert.equal(getApplicationTimeZone(), "UTC");
-  assert.equal(
-    getCurrentApplicationDate(new Date("2026-07-01T23:30:00.000Z")),
-    "2026-07-01"
-  );
+  assert.equal(getCurrentDateInTimeZone("Africa/Casablanca", now), "2026-06-01");
+  assert.equal(getCurrentDateInTimeZone("America/Los_Angeles", now), "2026-05-31");
 });
 
-test("rejects an invalid configured timezone", () => {
-  process.env.APP_TIME_ZONE = "Not/A_Timezone";
+test("relative calendar dates remain correct across the spring DST transition", () => {
+  const beforeTransition = new Date("2026-03-08T09:30:00.000Z");
 
+  assert.equal(getCurrentDateInTimeZone("America/Los_Angeles", beforeTransition), "2026-03-08");
+  assert.equal(getDateInTimeZone("America/Los_Angeles", 1, beforeTransition), "2026-03-09");
+  assert.equal(getDateInTimeZone("America/Los_Angeles", -1, beforeTransition), "2026-03-07");
+});
+
+test("relative calendar dates remain correct across the fall DST transition", () => {
+  const beforeTransition = new Date("2026-11-01T08:30:00.000Z");
+
+  assert.equal(getCurrentDateInTimeZone("America/Los_Angeles", beforeTransition), "2026-11-01");
+  assert.equal(getDateInTimeZone("America/Los_Angeles", 1, beforeTransition), "2026-11-02");
+});
+
+test("validates IANA timezone identifiers", () => {
+  assert.equal(isValidIanaTimeZone("Africa/Casablanca"), true);
+  assert.equal(isValidIanaTimeZone("Not/A_Timezone"), false);
+  assert.equal(isValidIanaTimeZone(""), false);
   assert.throws(
-    () => getCurrentApplicationDate(new Date("2026-07-01T23:30:00.000Z")),
+    () => getCurrentDateInTimeZone("Not/A_Timezone", new Date("2026-07-01T23:30:00.000Z")),
     RangeError
   );
 });

@@ -9,8 +9,6 @@ Docker Compose is the only supported local development database setup; you do no
 
 The Compose service reads its PostgreSQL settings from `.env`. It runs the `postgres:15-alpine` container and publishes container port `5432` as host port `5433`. The app connects to `127.0.0.1:5433`; do not point the local app at a host-installed PostgreSQL server on port `5432`.
 
-Set `APP_TIME_ZONE` in `.env.local` to an IANA timezone for the application. It defaults to `Africa/Casablanca`; the assistant's interpretation of "today", dashboard due-today totals, and date fallbacks for time-only task scheduling all use this timezone. Restart the app after changing the setting.
-
 ```env
 POSTGRES_USER=myuser
 POSTGRES_PASSWORD=your-local-password
@@ -31,11 +29,13 @@ This applies the task, Better Auth, task ownership, scheduled-time, and assistan
 npm run db:assign-legacy -- your-email@example.com
 ```
 
-Migration runs are serialized with a PostgreSQL advisory lock and each migration is transactional. The runner records successful migrations in `schema_migrations`. On databases that predate this tracking, it verifies each migration's expected schema before recording it as a baseline; if the schema is partial or inconsistent, the command stops with an error rather than marking it applied.
+Migration runs are serialized with a PostgreSQL advisory lock and each migration is transactional. The runner records successful migrations and SHA-256 checksums in `schema_migrations`, and refuses to run if an applied SQL file has changed; create a new migration instead of editing applied SQL. On databases that predate this tracking, it verifies each migration's expected schema before recording it as a baseline. Existing filename-only history receives checksums only after the corresponding schema is verified; if the schema is partial or inconsistent, the command stops rather than recording it as applied.
+
+Each account stores an IANA timezone. New accounts use the browser's timezone when available; otherwise the default is `Africa/Casablanca`. Update it in the account profile. The assistant's relative-date interpretation, due-today statistics, and date fallback for time-only tasks use that user's timezone.
 
 If you changed `POSTGRES_USER` or `POSTGRES_DB`, use those values in the readiness command. The app uses `DATABASE_URL` from `.env.local`. For production deployments, configure `DATABASE_URL` with the hosted PostgreSQL provider's connection string and required SSL options. Keep `.env` and `.env.local` private; only the example files belong in Git.
 
-Authentication uses Better Auth and the same PostgreSQL database. Set `BETTER_AUTH_URL` to the app origin and `BETTER_AUTH_SECRET` to a random secret with at least 32 characters in `.env.local`. Use an HTTPS origin for production. The app supports email/password registration and sign-in; passwords must be at least 12 characters. New accounts must verify their email before signing in. Better Auth stores password hashes, users, and sessions in PostgreSQL.
+Authentication uses Better Auth and the same PostgreSQL database. Set `BETTER_AUTH_URL` to the app origin and `BETTER_AUTH_SECRET` to a random secret with at least 32 characters in `.env.local`. Use an HTTPS origin for production. The app supports email/password registration and sign-in; passwords must be at least 12 characters. New accounts must verify their email before signing in. Better Auth stores password hashes, users, timezones, and sessions in PostgreSQL.
 
 Email verification and password reset use Resend. Set `RESEND_API_KEY` and `RESET_EMAIL_FROM` in `.env.local`; Resend requires the sender domain to be verified. Verification and reset links expire after one hour. Password reset is available from the sign-in screen. After changing email settings, restart the app. The assistant allows 10 requests per account per minute using PostgreSQL-backed rate-limit state. Better Auth rate limiting uses in-process storage, which fits a single app instance; multiple instances need shared Better Auth rate-limit storage.
 

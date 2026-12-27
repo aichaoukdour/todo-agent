@@ -89,7 +89,7 @@ Protected task and assistant routes call `getSessionUser()` in `lib/session.ts`.
 3. The route validates pagination, search, category, and sort options, then calls `getTasks(user.id, cursor, limit, options)`.
 4. The repository retrieves the requested page and matching count, scoped to the authenticated owner.
 
-Dashboard totals and category counts come from `GET /api/tasks/stats`, which calls `getTaskStats(ownerId)` and performs the aggregation in PostgreSQL. The calendar calls `GET /api/tasks/calendar` with a maximum 42-day date range; `getCalendarTasks(ownerId, startDate, endDate)` returns only dated tasks belonging to that owner. Tasks without due dates remain in the task list and totals but do not appear on the calendar. Recurring tasks are not supported by the current task model.
+Dashboard totals and category counts come from `GET /api/tasks/stats`, which calls `getTaskStats(ownerId, timezone)` and performs the aggregation in PostgreSQL. The calendar calls `GET /api/tasks/calendar` with a maximum 42-day date range; `getCalendarTasks(ownerId, startDate, endDate)` returns only dated tasks belonging to that owner. Tasks without due dates remain in the task list and totals but do not appear on the calendar. Recurring tasks are not supported by the current task model.
 
 ## Assistant request
 
@@ -116,7 +116,8 @@ The reset request intentionally returns a generic success message. A server log 
 - The task-list, stats, and calendar repository operations always filter by the authenticated owner ID.
 - `agent_request_limits` stores per-user assistant request windows; requests beyond 10 per minute receive HTTP 429 with `Retry-After`.
 - `getTaskById(ownerId, taskId)` filters by both task ID and owner ID; delete confirmation uses this query instead of loading every task first.
-- `lib/auth.ts` configures Better Auth with that pool, email/password login, database sessions, and the Resend reset callback.
+- `lib/auth.ts` configures Better Auth with that pool, email/password login, database sessions, and the Resend reset callback. Each user has a validated IANA `timezone` field that is returned in the authenticated session; new registrations use the browser timezone or default to `Africa/Casablanca`.
+- `lib/application-timezone.mjs` calculates local calendar dates and day offsets from each authenticated user's timezone. The assistant, due-today aggregation, and time-only task scheduling all use that same user timezone.
 - `db/migrations/` defines task and Better Auth tables.
 - Docker Compose is the only local development database setup; a host-installed PostgreSQL server is not required. It runs `postgres:15-alpine`, maps host port `5433` to container port `5432`, and stores data in `todo_agent_postgres15_data`.
 - Start the local database with `docker compose up -d postgres`; verify it with `docker compose exec postgres pg_isready -U myuser -d mydatabase`.

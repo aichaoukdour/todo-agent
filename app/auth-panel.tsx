@@ -2,6 +2,7 @@
 
 import { useState, type FormEvent } from "react";
 import { authClient } from "../lib/auth-client";
+import { DEFAULT_APPLICATION_TIME_ZONE } from "../lib/application-timezone.mjs";
 
 type AuthMode = "sign-in" | "sign-up" | "reset";
 
@@ -26,6 +27,9 @@ export function AuthPanel() {
           name: name.trim(),
           email: email.trim(),
           password,
+          timezone:
+            Intl.DateTimeFormat().resolvedOptions().timeZone ||
+            DEFAULT_APPLICATION_TIME_ZONE,
           callbackURL: window.location.origin,
         });
         if (result.error) setError(result.error.message ?? "Could not create your account.");

@@ -130,6 +130,7 @@ export const taskTools: ChatCompletionTool[] = [
 
 export async function runTaskTool(
   ownerId: string,
+  timeZone: string,
   name: string,
   input: unknown
 ): Promise<{
@@ -145,11 +146,11 @@ export async function runTaskTool(
       }
 
     case "add_task":
-      return { result: await addTask(ownerId, TaskInput.parse(input)) };
+      return { result: await addTask(ownerId, TaskInput.parse(input), timeZone) };
 
     case "update_task": {
       const { id, ...patch } = UpdateInput.parse(input);
-      const task = await updateTask(ownerId, id, TaskPatch.parse(patch));
+      const task = await updateTask(ownerId, id, TaskPatch.parse(patch), timeZone);
       return { result: task ? { updated: task } : { error: "Task not found" } };
     }
 

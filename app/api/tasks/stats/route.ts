@@ -10,7 +10,7 @@ export async function GET() {
     if (!user) {
       return NextResponse.json({ error: "Sign in to view your task stats." }, { status: 401 });
     }
-    return NextResponse.json(await getTaskStats(user.id));
+    return NextResponse.json(await getTaskStats(user.id, user.timezone));
   } catch (error) {
     console.error(error);
     return NextResponse.json(

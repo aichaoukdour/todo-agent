@@ -2,15 +2,18 @@
 
 import { useState, type FormEvent } from "react";
 import { authClient } from "../lib/auth-client";
+import { isValidIanaTimeZone } from "../lib/application-timezone.mjs";
 
 type ProfileMenuProps = {
   name: string;
   email: string;
+  timezone: string;
 };
 
-export function ProfileMenu({ name: currentName, email }: ProfileMenuProps) {
+export function ProfileMenu({ name: currentName, email, timezone: currentTimezone }: ProfileMenuProps) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState(currentName);
+  const [timezone, setTimezone] = useState(currentTimezone);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -21,11 +24,19 @@ export function ProfileMenu({ name: currentName, email }: ProfileMenuProps) {
       setMessage("Enter a name before saving.");
       return;
     }
+    const updatedTimezone = timezone.trim();
+    if (!isValidIanaTimeZone(updatedTimezone)) {
+      setMessage("Enter a valid IANA timezone, such as Africa/Casablanca.");
+      return;
+    }
 
     setBusy(true);
     setMessage("");
     try {
-      const result = await authClient.updateUser({ name: updatedName });
+      const result = await authClient.updateUser({
+        name: updatedName,
+        timezone: updatedTimezone,
+      });
       if (result.error) {
         setMessage(result.error.message ?? "Could not update your profile.");
       } else {
@@ -79,7 +90,17 @@ export function ProfileMenu({ name: currentName, email }: ProfileMenuProps) {
               maxLength={80}
               required
             />
-            <button className="profile-save" type="submit" disabled={busy || name.trim() === currentName}>
+            <label htmlFor="profile-timezone">Timezone</label>
+            <input
+              id="profile-timezone"
+              value={timezone}
+              onChange={(event) => setTimezone(event.target.value)}
+              maxLength={64}
+              placeholder="Africa/Casablanca"
+              required
+            />
+            <p className="auth-hint">Use an IANA timezone, such as America/New_York.</p>
+            <button className="profile-save" type="submit" disabled={busy || (name.trim() === currentName && timezone.trim() === currentTimezone)}>
               {busy ? "Working…" : "Save profile"}
             </button>
           </form>

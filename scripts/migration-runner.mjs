@@ -1,6 +1,11 @@
+import { createHash } from "node:crypto";
 import { inspectMigration } from "./migration-schema.mjs";
 
 const advisoryLockKeys = [1414482383, 1];
+
+function checksumMigration(sql) {
+  return createHash("sha256").update(sql, "utf8").digest("hex");
+}
 
 async function inTransaction(client, operation) {
   await client.query("BEGIN");
@@ -26,9 +31,13 @@ async function ensureMigrationTable(client) {
     await client.query(`
       CREATE TABLE IF NOT EXISTS schema_migrations (
         filename TEXT PRIMARY KEY,
+        checksum TEXT,
         applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
     `);
+    await client.query(
+      "ALTER TABLE schema_migrations ADD COLUMN IF NOT EXISTS checksum TEXT"
+    );
     await client.query("SELECT filename, applied_at FROM schema_migrations LIMIT 0");
     const { rows: columns } = await client.query(`
       SELECT column_name, data_type, is_nullable, column_default
@@ -37,10 +46,12 @@ async function ensureMigrationTable(client) {
     `);
     const columnMap = new Map(columns.map((column) => [column.column_name, column]));
     const filename = columnMap.get("filename");
+    const checksum = columnMap.get("checksum");
     const appliedAt = columnMap.get("applied_at");
     if (
       filename?.data_type !== "text" ||
       filename.is_nullable !== "NO" ||
+      checksum?.data_type !== "text" ||
       appliedAt?.data_type !== "timestamp with time zone" ||
       appliedAt.is_nullable !== "NO" ||
       appliedAt.column_default !== "now()"
@@ -65,6 +76,14 @@ async function ensureMigrationTable(client) {
   });
 }
 
+async function requireChecksums(client) {
+  await inTransaction(client, async () => {
+    await client.query(
+      "ALTER TABLE schema_migrations ALTER COLUMN checksum SET NOT NULL"
+    );
+  });
+}
+
 export async function runMigrations(client, migrations, inspect = inspectMigration) {
   let lockAcquired = false;
   try {
@@ -73,7 +92,7 @@ export async function runMigrations(client, migrations, inspect = inspectMigrati
 
     await ensureMigrationTable(client);
     const { rows: history } = await client.query(
-      "SELECT filename FROM schema_migrations"
+      "SELECT filename, checksum FROM schema_migrations"
     );
     const available = new Set(migrations.map(({ filename }) => filename));
     const unknown = history
@@ -85,14 +104,44 @@ export async function runMigrations(client, migrations, inspect = inspectMigrati
       );
     }
 
-    const applied = new Set(history.map(({ filename }) => filename));
+    const applied = new Map(
+      history.map(({ filename, checksum }) => [filename, checksum])
+    );
     for (const migration of migrations) {
+      const checksum = checksumMigration(migration.sql);
       const result = await inspect(client, migration.filename);
       if (applied.has(migration.filename)) {
         if (!result.complete) {
           throw new Error(
             `Recorded migration ${migration.filename} does not match the current schema; missing ${result.missing.join(", ")}.`
           );
+        }
+        const recordedChecksum = applied.get(migration.filename);
+        if (
+          recordedChecksum !== null &&
+          recordedChecksum !== undefined &&
+          recordedChecksum !== checksum
+        ) {
+          throw new Error(
+            `Migration ${migration.filename} has changed since it was applied. Restore the original SQL or create a new migration.`
+          );
+        }
+        if (recordedChecksum === null || recordedChecksum === undefined) {
+          await inTransaction(client, async () => {
+            const { rowCount } = await client.query(
+              "UPDATE schema_migrations SET checksum = $2 WHERE filename = $1 AND checksum IS NULL",
+              [migration.filename, checksum]
+            );
+            if (rowCount !== 1) {
+              throw new Error(
+                `Could not establish a checksum for existing migration ${migration.filename}.`
+              );
+            }
+          });
+          console.log(
+            `Recorded checksum for existing migration ${migration.filename} (schema verified).`
+          );
+          continue;
         }
         console.log(`Skipped ${migration.filename} (already recorded).`);
         continue;
@@ -109,8 +158,8 @@ export async function runMigrations(client, migrations, inspect = inspectMigrati
           }
         }
         await client.query(
-          "INSERT INTO schema_migrations (filename) VALUES ($1)",
-          [migration.filename]
+          "INSERT INTO schema_migrations (filename, checksum) VALUES ($1, $2)",
+          [migration.filename, checksum]
         );
       });
 
@@ -120,6 +169,7 @@ export async function runMigrations(client, migrations, inspect = inspectMigrati
           : `Applied ${migration.filename}.`
       );
     }
+    await requireChecksums(client);
   } finally {
     if (lockAcquired) {
       await client.query("SELECT pg_advisory_unlock($1, $2)", advisoryLockKeys);

@@ -554,7 +554,11 @@ export default function Page() {
               ))}
             </nav>
             <div className="tf-top-actions">
-              <ProfileMenu name={session.user.name} email={session.user.email} />
+              <ProfileMenu
+                name={session.user.name}
+                email={session.user.email}
+                timezone={session.user.timezone}
+              />
               <span className="tf-connection"><i className={error ? "offline" : ""} />{error ? "Offline" : loading ? "Loading" : "Database connected"}</span>
               <button className="tf-export" type="button" onClick={generatePlan} disabled={agentBusy}>Plan today</button>
               <button className="tf-export" type="button" onClick={() => void exportSummary()} disabled={!taskStats?.totalTasks || exporting}>{exporting ? "Exporting…" : "Export CSV"}</button>
