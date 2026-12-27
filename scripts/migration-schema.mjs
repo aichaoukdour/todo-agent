@@ -1,0 +1,263 @@
+const column = (type, options = {}) => ({
+  type,
+  nullable: options.nullable ?? false,
+  identity: options.identity ?? null,
+  default: options.default ?? null,
+});
+
+const index = (table, columns, options = {}) => ({
+  table,
+  columns,
+  unique: options.unique ?? false,
+  primary: options.primary ?? false,
+  predicate: options.predicate ?? null,
+});
+
+const checks = {
+  "001_create_tasks.sql": {
+    columns: {
+      tasks: {
+        id: column("bigint", { identity: "ALWAYS" }),
+        title: column("text"),
+        priority: column("text", { default: "'Medium'::text" }),
+        due: column("date", { nullable: true }),
+        status: column("text", { default: "'To do'::text" }),
+        tag: column("text", { default: "''::text" }),
+        notes: column("text", { default: "''::text" }),
+        created_at: column("timestamp with time zone", { default: "now()" }),
+        updated_at: column("timestamp with time zone", { default: "now()" }),
+        completed_at: column("timestamp with time zone", { nullable: true }),
+      },
+      task_delete_confirmations: {
+        token: column("uuid"),
+        task_id: column("bigint"),
+        expected_title: column("text"),
+        expires_at: column("timestamp with time zone"),
+      },
+    },
+    constraints: [
+      ["tasks", "tasks_pkey", "PRIMARY KEY (id)"],
+      ["tasks", "tasks_title_check", "CHECK (char_length(title) >= 1 AND char_length(title) <= 200)"],
+      ["tasks", "tasks_priority_check", "CHECK (priority = ANY (ARRAY['Urgent'::text, 'High'::text, 'Medium'::text, 'Low'::text]))"],
+      ["tasks", "tasks_status_check", "CHECK (status = ANY (ARRAY['To do'::text, 'In progress'::text, 'Done'::text]))"],
+      ["tasks", "tasks_tag_check", "CHECK (char_length(tag) <= 40)"],
+      ["tasks", "tasks_notes_check", "CHECK (char_length(notes) <= 500)"],
+      ["task_delete_confirmations", "task_delete_confirmations_pkey", "PRIMARY KEY (token)"],
+      ["task_delete_confirmations", "task_delete_confirmations_task_id_fkey", "FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE"],
+    ],
+    indexes: {
+      tasks_due_open_idx: index("tasks", ["due"], { predicate: "status <> 'Done'::text" }),
+      tasks_status_idx: index("tasks", ["status"]),
+      task_delete_confirmations_expiry_idx: index("task_delete_confirmations", ["expires_at"]),
+    },
+  },
+  "002_better_auth.sql": {
+    columns: {
+      user: {
+        id: column("text"),
+        name: column("text"),
+        email: column("text"),
+        emailVerified: column("boolean", { default: "false" }),
+        image: column("text", { nullable: true }),
+        createdAt: column("timestamp with time zone", { default: "now()" }),
+        updatedAt: column("timestamp with time zone", { default: "now()" }),
+      },
+      session: {
+        id: column("text"),
+        expiresAt: column("timestamp with time zone"),
+        token: column("text"),
+        createdAt: column("timestamp with time zone", { default: "now()" }),
+        updatedAt: column("timestamp with time zone", { default: "now()" }),
+        ipAddress: column("text", { nullable: true }),
+        userAgent: column("text", { nullable: true }),
+        userId: column("text"),
+      },
+      account: {
+        id: column("text"),
+        accountId: column("text"),
+        providerId: column("text"),
+        userId: column("text"),
+        accessToken: column("text", { nullable: true }),
+        refreshToken: column("text", { nullable: true }),
+        idToken: column("text", { nullable: true }),
+        accessTokenExpiresAt: column("timestamp with time zone", { nullable: true }),
+        refreshTokenExpiresAt: column("timestamp with time zone", { nullable: true }),
+        scope: column("text", { nullable: true }),
+        password: column("text", { nullable: true }),
+        createdAt: column("timestamp with time zone", { default: "now()" }),
+        updatedAt: column("timestamp with time zone", { default: "now()" }),
+      },
+      verification: {
+        id: column("text"),
+        identifier: column("text"),
+        value: column("text"),
+        expiresAt: column("timestamp with time zone"),
+        createdAt: column("timestamp with time zone", { default: "now()" }),
+        updatedAt: column("timestamp with time zone", { default: "now()" }),
+      },
+    },
+    constraints: [
+      ["user", "user_pkey", "PRIMARY KEY (id)"],
+      ["user", "user_email_key", "UNIQUE (email)"],
+      ["session", "session_pkey", "PRIMARY KEY (id)"],
+      ["session", "session_token_key", "UNIQUE (token)"],
+      ["session", "session_userId_fkey", 'FOREIGN KEY ("userId") REFERENCES "user"(id) ON DELETE CASCADE'],
+      ["account", "account_pkey", "PRIMARY KEY (id)"],
+      ["account", "account_userId_fkey", 'FOREIGN KEY ("userId") REFERENCES "user"(id) ON DELETE CASCADE'],
+      ["verification", "verification_pkey", "PRIMARY KEY (id)"],
+    ],
+    indexes: {
+      session_user_id_idx: index("session", ["userId"]),
+      account_user_id_idx: index("account", ["userId"]),
+      verification_identifier_idx: index("verification", ["identifier"]),
+    },
+  },
+  "003_add_task_ownership.sql": {
+    columns: {
+      tasks: { owner_id: column("text", { nullable: true }) },
+      task_delete_confirmations: { owner_id: column("text", { nullable: true }) },
+    },
+    constraints: [
+      ["tasks", "tasks_owner_id_fkey", 'FOREIGN KEY (owner_id) REFERENCES "user"(id) ON DELETE CASCADE'],
+      ["task_delete_confirmations", "task_delete_confirmations_owner_id_fkey", 'FOREIGN KEY (owner_id) REFERENCES "user"(id) ON DELETE CASCADE'],
+    ],
+    indexes: {
+      tasks_owner_due_idx: index("tasks", ["owner_id", "due"], { predicate: "status <> 'Done'::text" }),
+      tasks_owner_status_idx: index("tasks", ["owner_id", "status"]),
+      task_delete_confirmations_owner_idx: index("task_delete_confirmations", ["owner_id", "expires_at"]),
+    },
+  },
+  "004_add_scheduled_time.sql": {
+    columns: {
+      tasks: { scheduled_time: column("time without time zone", { nullable: true }) },
+    },
+    constraints: [
+      ["tasks", "tasks_time_requires_due", "CHECK (scheduled_time IS NULL OR due IS NOT NULL)"],
+    ],
+    indexes: {},
+  },
+  "005_add_owner_id_page_index.sql": {
+    columns: {},
+    constraints: [],
+    indexes: {
+      tasks_owner_id_page_idx: index("tasks", ["owner_id", "id"]),
+    },
+  },
+  "006_agent_request_limits.sql": {
+    columns: {
+      agent_request_limits: {
+        user_id: column("text"),
+        window_started_at: column("timestamp with time zone"),
+        request_count: column("integer"),
+      },
+    },
+    constraints: [
+      ["agent_request_limits", "agent_request_limits_pkey", "PRIMARY KEY (user_id)"],
+      ["agent_request_limits", "agent_request_limits_user_id_fkey", 'FOREIGN KEY (user_id) REFERENCES "user"(id) ON DELETE CASCADE'],
+      ["agent_request_limits", "agent_request_limits_request_count_check", "CHECK (request_count >= 0)"],
+    ],
+    indexes: {},
+  },
+};
+
+function normalizeSql(value) {
+  return value
+    .replace(/"/g, "")
+    .replace(/::text\b/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s*([(),])\s*/g, "$1")
+    .trim();
+}
+
+export async function inspectMigration(client, filename) {
+  const expected = checks[filename];
+  if (!expected) {
+    throw new Error(`No schema baseline checks are defined for migration ${filename}.`);
+  }
+
+  const columnResult = await client.query(`
+    SELECT table_name, column_name, data_type, is_nullable, is_identity,
+           identity_generation, column_default
+    FROM information_schema.columns
+    WHERE table_schema = current_schema()
+  `);
+  const constraintResult = await client.query(`
+    SELECT pg_class.relname AS table_name, conname AS name, convalidated,
+           pg_get_constraintdef(pg_constraint.oid, true) AS definition
+    FROM pg_constraint
+    JOIN pg_class ON pg_class.oid = conrelid
+    JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+    WHERE nspname = current_schema()
+  `);
+  const indexResult = await client.query(`
+    SELECT index_class.relname AS name, table_class.relname AS table_name,
+           index_info.indisunique AS is_unique, index_info.indisprimary AS is_primary,
+           index_info.indisvalid AS is_valid,
+           ARRAY(
+             SELECT attribute.attname
+             FROM unnest(index_info.indkey) WITH ORDINALITY AS key(attnum, ordinality)
+             JOIN pg_attribute AS attribute
+               ON attribute.attrelid = table_class.oid AND attribute.attnum = key.attnum
+             WHERE key.ordinality <= index_info.indnkeyatts
+             ORDER BY key.ordinality
+           )::text[] AS columns,
+           pg_get_expr(index_info.indpred, index_info.indrelid, true) AS predicate
+    FROM pg_index AS index_info
+    JOIN pg_class AS table_class ON table_class.oid = index_info.indrelid
+    JOIN pg_namespace AS namespace ON namespace.oid = table_class.relnamespace
+    JOIN pg_class AS index_class ON index_class.oid = index_info.indexrelid
+    WHERE namespace.nspname = current_schema()
+  `);
+
+  const columns = new Map(
+    columnResult.rows.map((row) => [`${row.table_name}.${row.column_name}`, row])
+  );
+  const constraints = new Map(
+    constraintResult.rows.map((row) => [`${row.table_name}.${row.name}`, row])
+  );
+  const indexes = new Map(indexResult.rows.map((row) => [row.name, row]));
+  const missing = [];
+
+  for (const [table, tableColumns] of Object.entries(expected.columns)) {
+    for (const [name, spec] of Object.entries(tableColumns)) {
+      const actual = columns.get(`${table}.${name}`);
+      if (
+        !actual ||
+        actual.data_type !== spec.type ||
+        (actual.is_nullable === "YES") !== spec.nullable ||
+        (actual.identity_generation ?? null) !== spec.identity ||
+        normalizeSql(actual.column_default ?? "") !== normalizeSql(spec.default ?? "")
+      ) {
+        missing.push(`column ${table}.${name}`);
+      }
+    }
+  }
+
+  for (const [table, name, definition] of expected.constraints) {
+    const actual = constraints.get(`${table}.${name}`);
+    if (
+      !actual ||
+      !actual.convalidated ||
+      normalizeSql(actual.definition) !== normalizeSql(definition)
+    ) {
+      missing.push(`constraint ${table}.${name}`);
+    }
+  }
+
+  for (const [name, spec] of Object.entries(expected.indexes)) {
+    const actual = indexes.get(name);
+    if (
+      !actual ||
+      actual.table_name !== spec.table ||
+      !actual.is_valid ||
+      actual.is_unique !== spec.unique ||
+      actual.is_primary !== spec.primary ||
+      JSON.stringify(actual.columns) !== JSON.stringify(spec.columns) ||
+      normalizeSql(actual.predicate ?? "") !== normalizeSql(spec.predicate ?? "")
+    ) {
+      missing.push(`index ${name}`);
+    }
+  }
+
+  return { complete: missing.length === 0, missing };
+}

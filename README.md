@@ -29,6 +29,8 @@ This applies the task, Better Auth, task ownership, scheduled-time, and assistan
 npm run db:assign-legacy -- your-email@example.com
 ```
 
+Migration runs are serialized with a PostgreSQL advisory lock and each migration is transactional. The runner records successful migrations in `schema_migrations`. On databases that predate this tracking, it verifies each migration's expected schema before recording it as a baseline; if the schema is partial or inconsistent, the command stops with an error rather than marking it applied.
+
 If you changed `POSTGRES_USER` or `POSTGRES_DB`, use those values in the readiness command. The app uses `DATABASE_URL` from `.env.local`. For production deployments, configure `DATABASE_URL` with the hosted PostgreSQL provider's connection string and required SSL options. Keep `.env` and `.env.local` private; only the example files belong in Git.
 
 Authentication uses Better Auth and the same PostgreSQL database. Set `BETTER_AUTH_URL` to the app origin and `BETTER_AUTH_SECRET` to a random secret with at least 32 characters in `.env.local`. Use an HTTPS origin for production. The app supports email/password registration and sign-in; passwords must be at least 12 characters. New accounts must verify their email before signing in. Better Auth stores password hashes, users, and sessions in PostgreSQL.
