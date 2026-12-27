@@ -118,13 +118,16 @@ The reset request intentionally returns a generic success message. A server log 
 - `getTaskById(ownerId, taskId)` filters by both task ID and owner ID; delete confirmation uses this query instead of loading every task first.
 - `lib/auth.ts` configures Better Auth with that pool, email/password login, database sessions, and the Resend reset callback.
 - `db/migrations/` defines task and Better Auth tables.
-- Local Compose uses `postgres:15-alpine`, maps host port `5433` to container port `5432`, and stores data in `todo_agent_postgres15_data`.
-- `.env` configures the Compose database. `.env.local` configures the Next.js app. The user, password, and database in `DATABASE_URL` must match the PostgreSQL role and database.
+- Docker Compose is the only local development database setup; a host-installed PostgreSQL server is not required. It runs `postgres:15-alpine`, maps host port `5433` to container port `5432`, and stores data in `todo_agent_postgres15_data`.
+- Start the local database with `docker compose up -d postgres`; verify it with `docker compose exec postgres pg_isready -U myuser -d mydatabase`.
+- `.env` configures the Compose database. `.env.local` configures the Next.js app and connects to the Docker-published host port `127.0.0.1:5433`. The user, password, and database in `DATABASE_URL` must match the PostgreSQL container settings.
+- Production may use a hosted PostgreSQL provider by setting `DATABASE_URL` to its connection string and configuring its required SSL options.
 
 ## Troubleshooting by log
 
 | Log or status | Where it fails | What to inspect |
 | --- | --- | --- |
+| `ECONNREFUSED` from the local app database connection | The Docker PostgreSQL container is stopped or not yet accepting connections | Run `docker compose up -d postgres`, then `docker compose exec postgres pg_isready -U myuser -d mydatabase`; confirm local `DATABASE_URL` uses port `5433` |
 | `28P01` / `password authentication failed for user "myuser"` | PostgreSQL connection, before Better Auth can check a Todo Agent account | `DATABASE_URL`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and the running database role password |
 | `GET /api/auth/get-session 500` with a PostgreSQL error | Better Auth session lookup cannot reach PostgreSQL | Same database connection settings; a 500 here is not a user password failure |
 | `401` from `/api/tasks` or `/api/agent` | No valid Better Auth session cookie | Sign in and check `/api/auth/get-session` |

@@ -3,11 +3,11 @@
 A productivity dashboard for managing tasks with calendar views, search, and CSV export. Built with Next.js, PostgreSQL, and a Groq-powered assistant for task management.
 Tasks can be added, edited, listed, and sorted in chat, with optional due dates and scheduled times. A time without a date is scheduled for today. Deletion requires a confirmation and the confirmation expires after five minutes.
 
-## Set up PostgreSQL
+## Run the local database with Docker
 
-For the supplied local Compose setup, copy `.env.example` to `.env` and `.env.local.example` to `.env.local`. Use the same local password in both files, then set your Groq key in `.env.local`.
+Docker Compose is the only supported local development database setup; you do not need to install PostgreSQL on the host. Copy `.env.example` to `.env` and `.env.local.example` to `.env.local`. Use the same database password in both files, then set your Groq key in `.env.local`.
 
-The Compose service reads its PostgreSQL settings from `.env`. It uses the local `postgres:15-alpine` image on host port `5433`:
+The Compose service reads its PostgreSQL settings from `.env`. It runs the `postgres:15-alpine` container and publishes container port `5432` as host port `5433`. The app connects to `127.0.0.1:5433`; do not point the local app at a host-installed PostgreSQL server on port `5432`.
 
 ```env
 POSTGRES_USER=myuser
@@ -15,13 +15,11 @@ POSTGRES_PASSWORD=your-local-password
 POSTGRES_DB=mydatabase
 ```
 
-The app uses `DATABASE_URL` from `.env.local` (the local Compose URL uses `127.0.0.1:5433`). For a hosted PostgreSQL database, replace it with the provider's connection string and use the SSL option required by that provider. Keep `.env` and `.env.local` private; only the example files belong in Git.
-
-Authentication uses Better Auth and the same PostgreSQL database. Set `BETTER_AUTH_URL` to the app origin and `BETTER_AUTH_SECRET` to a random secret with at least 32 characters in `.env.local`. Use an HTTPS origin for production. The app supports email/password registration and sign-in; passwords must be at least 12 characters. New accounts must verify their email before signing in. Better Auth stores password hashes, users, and sessions in PostgreSQL.
-
-Create the tables and indexes:
+Start Docker PostgreSQL before running migrations or the app:
 
 ```bash
+docker compose up -d postgres
+docker compose exec postgres pg_isready -U myuser -d mydatabase
 npm run db:migrate
 ```
 
@@ -30,6 +28,10 @@ This applies the task, Better Auth, task ownership, scheduled-time, and assistan
 ```bash
 npm run db:assign-legacy -- your-email@example.com
 ```
+
+If you changed `POSTGRES_USER` or `POSTGRES_DB`, use those values in the readiness command. The app uses `DATABASE_URL` from `.env.local`. For production deployments, configure `DATABASE_URL` with the hosted PostgreSQL provider's connection string and required SSL options. Keep `.env` and `.env.local` private; only the example files belong in Git.
+
+Authentication uses Better Auth and the same PostgreSQL database. Set `BETTER_AUTH_URL` to the app origin and `BETTER_AUTH_SECRET` to a random secret with at least 32 characters in `.env.local`. Use an HTTPS origin for production. The app supports email/password registration and sign-in; passwords must be at least 12 characters. New accounts must verify their email before signing in. Better Auth stores password hashes, users, and sessions in PostgreSQL.
 
 Email verification and password reset use Resend. Set `RESEND_API_KEY` and `RESET_EMAIL_FROM` in `.env.local`; Resend requires the sender domain to be verified. Verification and reset links expire after one hour. Password reset is available from the sign-in screen. After changing email settings, restart the app. The assistant allows 10 requests per account per minute using PostgreSQL-backed rate-limit state. Better Auth rate limiting uses in-process storage, which fits a single app instance; multiple instances need shared Better Auth rate-limit storage.
 

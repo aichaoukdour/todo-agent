@@ -10,6 +10,7 @@ import {
   type SortDirection,
 } from "./model";
 import { isValidDateRange } from "./date-validation.mjs";
+import { resolveScheduleUpdate } from "./schedule-update.mjs";
 
 type TaskRow = {
   id: string;
@@ -231,20 +232,24 @@ export async function updateTask(
     values.push(value);
     assignments.push(`${column} = $${values.length}`);
   };
+  const schedule = resolveScheduleUpdate(
+    patch.due,
+    patch.time,
+    getTodayInParis()
+  );
 
   if (patch.title !== undefined) addAssignment("title", patch.title);
   if (patch.priority !== undefined) addAssignment("priority", patch.priority);
-  if (patch.due !== undefined) {
-    values.push(patch.due);
+  if (schedule.due !== undefined) {
+    values.push(schedule.due);
     assignments.push(`due = NULLIF($${values.length}, '')::date`);
-    if (!patch.due && patch.time === undefined) assignments.push("scheduled_time = NULL");
   }
-  if (patch.time !== undefined) {
-    if (patch.time && patch.due === undefined) {
-      values.push(getTodayInParis());
-      assignments.push(`due = COALESCE(due, $${values.length}::date)`);
-    }
-    values.push(patch.time);
+  if (schedule.dueFallback !== undefined) {
+    values.push(schedule.dueFallback);
+    assignments.push(`due = COALESCE(due, $${values.length}::date)`);
+  }
+  if (schedule.time !== undefined) {
+    values.push(schedule.time);
     assignments.push(`scheduled_time = NULLIF($${values.length}, '')::time`);
   }
   if (patch.status !== undefined) {

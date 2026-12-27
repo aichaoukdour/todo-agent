@@ -23,7 +23,9 @@ const UpdateInput = z
   .object({ id: z.string().min(1), ...TaskPatch.shape })
   .strict();
 const ListInput = z
-  .object({ cursor: z.string().regex(/^(0|[1-9]\d*)$/).optional() })
+  .object({
+    cursor: z.string().regex(/^(0|[1-9]\d*)$/).nullable().optional(),
+  })
   .strict();
 const DeleteInput = z.object({ id: z.string().min(1) }).strict();
 const SortInput = z
@@ -41,7 +43,12 @@ export const taskTools: ChatCompletionTool[] = [
       description: "List one page of the user's tasks. If nextCursor is returned and more tasks are needed, call again with that cursor.",
       parameters: {
         type: "object",
-        properties: { cursor: { type: "string", description: "Cursor returned by a previous list_tasks call" } },
+        properties: {
+          cursor: {
+            type: ["string", "null"],
+            description: "Cursor returned by a previous list_tasks call, or null for the first page",
+          },
+        },
         additionalProperties: false,
       },
     },
@@ -134,7 +141,7 @@ export async function runTaskTool(
     case "list_tasks":
       {
         const { cursor } = ListInput.parse(input);
-        return { result: await getTasks(ownerId, cursor, 100) };
+        return { result: await getTasks(ownerId, cursor ?? undefined, 100) };
       }
 
     case "add_task":
