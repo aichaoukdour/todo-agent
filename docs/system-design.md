@@ -1,92 +1,145 @@
-# Todo Agent: Current System Design
+# Todo Agent Backend Design
 
 ## Overview
 
-Todo Agent is a modular monolith built with Next.js App Router. The browser UI and HTTP API are part of one application and can be deployed together. PostgreSQL is the system of record for tasks and delete confirmations. Groq powers the natural-language task assistant.
-
-The code is organized into layers inside the application rather than separate network services. This keeps task rules and database access distinct while leaving deployment and operations straightforward.
+Todo Agent is a Next.js modular monolith. The browser, API routes, authentication, and task logic run in one Next.js application. PostgreSQL stores users, sessions, accounts, tasks, delete confirmations, and assistant rate-limit counters. Groq runs assistant requests. Resend delivers verification and password-reset emails.
 
 ## Components
 
-```text
-Browser
-  ├─ Dashboard and task list
-  ├─ Water tracker (browser localStorage)
-  └─ HTTP requests
-       ├─ GET  /api/tasks
-       └─ POST /api/agent
-               ├─ Groq chat completion
-               ├─ Validated task tools
-               └─ Task modules
-                    ├─ Task model and validation
-                    ├─ PostgreSQL repository
-                    └─ Delete confirmation transaction
-                         └─ PostgreSQL
+```mermaid
+flowchart LR
+    Browser[Browser UI]
+    AuthUI[AuthPanel and authClient]
+    Page[Dashboard and useSession]
+    AuthRoute[/api/auth/*]
+    TasksRoute[/api/tasks]
+    StatsRoute[/api/tasks/stats]
+    CalendarRoute[/api/tasks/calendar]
+    AgentRoute[/api/agent]
+    Session[getSessionUser]
+    BetterAuth[Better Auth]
+    Agent[lib/agent.ts]
+    Tools[lib/tools.ts]
+    TaskModules[lib/tasks modules]
+    Pool[PostgreSQL pool]
+    DB[(PostgreSQL)]
+    Groq[Groq API]
+    Resend[Resend API]
+
+    Browser --> AuthUI
+    Browser --> Page
+    AuthUI --> AuthRoute
+    Page --> AuthRoute
+    Page --> TasksRoute
+    Page --> StatsRoute
+    Page --> CalendarRoute
+    Page --> AgentRoute
+    AuthRoute --> BetterAuth
+    TasksRoute --> Session
+    StatsRoute --> Session
+    CalendarRoute --> Session
+    AgentRoute --> Session
+    Session --> BetterAuth
+    BetterAuth --> Pool
+    Pool --> DB
+    AgentRoute --> Agent
+    Agent --> Groq
+    Agent --> Tools
+    Tools --> TaskModules
+    TaskModules --> Pool
+    BetterAuth --> Resend
 ```
 
-### Presentation and HTTP API
+## Login and session flow
 
-- `app/page.tsx` is the client-side dashboard. It loads tasks, displays calendar and list views, and sends assistant commands.
-- `app/api/tasks/route.ts` returns the current task list.
-- `app/api/agent/route.ts` validates assistant requests, runs the agent, and accepts delete confirmation tokens.
+```mermaid
+sequenceDiagram
+    actor User
+    participant UI as AuthPanel
+    participant Client as Better Auth client
+    participant Route as /api/auth/[...all]
+    participant Auth as Better Auth
+    participant DB as PostgreSQL
 
-### Assistant
+    User->>UI: Enter email and password
+    UI->>Client: signIn.email(...)
+    Client->>Route: POST /api/auth/sign-in/email
+    Route->>Auth: Handle sign-in
+    Auth->>DB: Find user and password account
+    DB-->>Auth: User and password hash
+    Auth->>Auth: Verify password
+    Auth->>DB: Create session
+    DB-->>Auth: Session stored
+    Auth-->>Client: Success and session cookie
+    Client-->>UI: Sign-in result
+    UI->>Client: useSession()
+    Client->>Route: GET /api/auth/get-session
+    Route->>Auth: Read cookie and resolve session
+    Auth->>DB: Load session and user
+    DB-->>Auth: Session and user
+    Auth-->>Client: Current session
+```
 
-- `lib/agent.ts` builds the Groq conversation and runs the tool-call loop.
-- `lib/tools.ts` describes the available assistant tools, validates tool arguments, and dispatches operations to task modules.
-- The assistant can list, add, update, and sort tasks. A delete request only creates a confirmation; deletion happens after the user confirms it.
+Protected task and assistant routes call `getSessionUser()` in `lib/session.ts`. It reads request headers and asks Better Auth for the session. No session returns HTTP 401.
 
-### Task and persistence layers
+## Task list request
 
-- `lib/tasks/model.ts` defines task types, allowed values, and input schemas.
-- `lib/tasks/repository.ts` contains parameterized SQL for listing, creating, updating, and sorting tasks.
-- `lib/tasks/delete-confirmations.ts` persists confirmation tokens and performs the confirmed delete in a database transaction.
-- `lib/tasks/index.ts` is the public entry point for task modules.
-- `lib/db.ts` creates and reuses the PostgreSQL connection pool.
+1. The task panel requests `GET /api/tasks?limit=50`, then follows `nextCursor` as the user asks to load more.
+2. `app/api/tasks/route.ts` checks the session with `getSessionUser()`.
+3. The route validates pagination, search, category, and sort options, then calls `getTasks(user.id, cursor, limit, options)`.
+4. The repository retrieves the requested page and matching count, scoped to the authenticated owner.
 
-## Data model
+Dashboard totals and category counts come from `GET /api/tasks/stats`, which calls `getTaskStats(ownerId)` and performs the aggregation in PostgreSQL. The calendar calls `GET /api/tasks/calendar` with a maximum 42-day date range; `getCalendarTasks(ownerId, startDate, endDate)` returns only dated tasks belonging to that owner. Tasks without due dates remain in the task list and totals but do not appear on the calendar. Recurring tasks are not supported by the current task model.
 
-The initial schema is in `db/migrations/001_create_tasks.sql`.
+## Assistant request
 
-- `tasks` stores a task title, priority, optional due date, status, category (`tag`), notes, and created/updated/completed timestamps.
-- `task_delete_confirmations` stores a UUID token, task ID, expected title, and expiration time. The task ID references `tasks` and is removed with its task.
-- Priorities and statuses are constrained in PostgreSQL as well as validated at the application boundary.
-- `DATABASE_POOL_SIZE` configures the per-process PostgreSQL pool; it defaults to 10.
+1. The dashboard sends recent chat messages to `POST /api/agent`.
+2. `app/api/agent/route.ts` checks the session, validates the request body, and applies a 10-requests-per-minute per-user limit using an atomic PostgreSQL upsert.
+3. `lib/agent.ts` sends the conversation and tools to Groq.
+4. If Groq returns a tool call, `lib/tools.ts` validates its arguments and dispatches to task modules.
+5. Task modules use the repository and PostgreSQL. The agent sends tool results back to Groq and returns the final message.
 
-Water intake is separate from task storage and remains in the browser's `localStorage`.
+Delete requests first create a confirmation token. The route only deletes after the browser submits that token; the database operation checks expiry and ownership in a transaction.
 
-## Main request flows
+## Email verification and password reset
 
-### Load tasks
+On sign-up, `AuthPanel` calls Better Auth's email registration endpoint. Better Auth stores the user with `emailVerified = false` and sends a one-hour verification link using the Resend callback in `lib/auth.ts`. Sign-in requires a verified email; an unverified sign-in attempt sends another verification link. After verification, Better Auth can create a session.
 
-1. The dashboard requests `GET /api/tasks`.
-2. The route calls the task repository.
-3. The repository queries PostgreSQL and maps database rows to the task shape returned to the UI.
+For password reset, `AuthPanel` calls Better Auth's `requestPasswordReset` endpoint. Better Auth looks up the email and creates a one-hour token in the `verification` table. The Resend callback sends the link. It returns to `/reset-password`, whose form calls Better Auth's `resetPassword` endpoint with the token and new password.
 
-### Run an assistant command
+The reset request intentionally returns a generic success message. A server log saying `Reset Password: User not found` means the submitted email does not exactly match a `"user".email` value in the active database.
 
-1. The browser posts the recent chat messages to `POST /api/agent`.
-2. The route validates the request body.
-3. The agent sends the conversation and tool definitions to Groq.
-4. When Groq selects a task tool, `lib/tools.ts` validates its arguments and calls the task module.
-5. The repository performs the database operation; the agent returns a short response to the browser.
+## Database and local configuration
 
-### Confirm a delete
+- `lib/db.ts` creates one shared `pg.Pool` from `DATABASE_URL`.
+- `tasks_owner_id_page_idx` supports owner-filtered task page retrieval.
+- The task-list, stats, and calendar repository operations always filter by the authenticated owner ID.
+- `agent_request_limits` stores per-user assistant request windows; requests beyond 10 per minute receive HTTP 429 with `Retry-After`.
+- `getTaskById(ownerId, taskId)` filters by both task ID and owner ID; delete confirmation uses this query instead of loading every task first.
+- `lib/auth.ts` configures Better Auth with that pool, email/password login, database sessions, and the Resend reset callback.
+- `db/migrations/` defines task and Better Auth tables.
+- Local Compose uses `postgres:15-alpine`, maps host port `5433` to container port `5432`, and stores data in `todo_agent_postgres15_data`.
+- `.env` configures the Compose database. `.env.local` configures the Next.js app. The user, password, and database in `DATABASE_URL` must match the PostgreSQL role and database.
 
-1. The assistant creates a five-minute confirmation token stored in PostgreSQL.
-2. The browser shows a confirmation control.
-3. On confirmation, the API looks up and locks the token in a transaction, checks its expiry and expected task title, deletes the matching task, removes the token, and commits.
+## Troubleshooting by log
 
-## Local operation and migration
+| Log or status | Where it fails | What to inspect |
+| --- | --- | --- |
+| `28P01` / `password authentication failed for user "myuser"` | PostgreSQL connection, before Better Auth can check a Todo Agent account | `DATABASE_URL`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, and the running database role password |
+| `GET /api/auth/get-session 500` with a PostgreSQL error | Better Auth session lookup cannot reach PostgreSQL | Same database connection settings; a 500 here is not a user password failure |
+| `401` from `/api/tasks` or `/api/agent` | No valid Better Auth session cookie | Sign in and check `/api/auth/get-session` |
+| `POST /api/auth/request-password-reset 200` plus `Reset Password: User not found` | Reset endpoint worked, but email lookup found no matching user | Compare the exact submitted email with `SELECT email FROM "user";` |
+| `POST /api/agent 500` with `Request timed out` at `lib/agent.ts` | Groq request did not return in time | `GROQ_API_KEY`, `GROQ_MODEL`, network access, and Groq response availability |
 
-`compose.yaml` defines a PostgreSQL 17 container for local development. `.env.local` contains the app's `DATABASE_URL`. `npm run db:migrate` applies the initial schema. `npm run db:import-sheet` copies tasks directly from the configured Google Sheet into an empty database. `npm run db:import -- ./tasks.csv` imports a CSV exported from the sheet or dashboard.
+## Main files
 
-The local PostgreSQL 17 container is running, the initial schema is applied, and three tasks have been imported from the configured Google Sheet. The task API returned HTTP 200 after the import.
-
-## Current scope and boundaries
-
-- The app is one deployable Next.js application; PostgreSQL and Groq are external dependencies.
-- The task API currently has no sign-in or per-user ownership checks. It should be treated as a private app until authentication and task ownership are added.
-- CSV import inserts rows and is intended for a one-time migration; repeating it creates duplicate tasks.
-- Database connection capacity should be reviewed before deploying many serverless instances. A provider's pooler may be needed.
-- There is no separate background worker. Assistant requests run in the API request flow.
+- `app/auth-panel.tsx`: sign-in, sign-up, and reset-link request UI.
+- `app/reset-password/page.tsx` and `reset-password-form.tsx`: reset-link landing page and new-password form.
+- `app/api/auth/[...all]/route.ts`: Better Auth HTTP handler.
+- `app/api/tasks/route.ts`: authenticated paginated task-list API.
+- `app/api/tasks/stats/route.ts` and `app/api/tasks/calendar/route.ts`: owner-scoped aggregations and date-range task retrieval.
+- `app/api/agent/route.ts`: authenticated assistant API and delete confirmation endpoint.
+- `lib/auth.ts`, `lib/auth-client.ts`, and `lib/session.ts`: auth setup, browser client, and server session lookup.
+- `lib/agent.ts`, `lib/llm.ts`, and `lib/tools.ts`: Groq calls and task tool dispatch.
+- `lib/db.ts` and `lib/tasks/repository.ts`: PostgreSQL pool and task queries.
+- `db/migrations/005_add_owner_id_page_index.sql` and `006_agent_request_limits.sql`: task-page index and shared assistant rate-limit storage.

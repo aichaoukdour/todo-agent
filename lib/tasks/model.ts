@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidDateOnly } from "./date-validation.mjs";
 
 export const taskPriorities = ["Urgent", "High", "Medium", "Low"] as const;
 export const taskStatuses = ["To do", "In progress", "Done"] as const;
@@ -6,7 +7,10 @@ export const taskSortFields = ["title", "priority", "due", "status"] as const;
 
 const Priority = z.enum(taskPriorities);
 const Status = z.enum(taskStatuses);
-const Due = z.union([z.string().regex(/^\d{4}-\d{2}-\d{2}$/), z.literal("")]);
+const Due = z.union([
+  z.string().refine(isValidDateOnly, "Due date must be a valid YYYY-MM-DD date."),
+  z.literal(""),
+]);
 const Time = z.union([z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), z.literal("")]);
 
 const taskFields = z.object({
@@ -40,3 +44,11 @@ export type DeleteConfirmation = {
 
 export type TaskSortBy = (typeof taskSortFields)[number];
 export type SortDirection = "ascending" | "descending";
+
+export type TaskStats = {
+  totalTasks: number;
+  openTasks: number;
+  dueTodayCount: number;
+  datedTaskCount: number;
+  categories: { tag: string; count: number }[];
+};

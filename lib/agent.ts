@@ -9,7 +9,7 @@ export type AgentMessage = { role: "user" | "assistant"; content: string };
 export type AgentResult = {
   message: string;
   confirmation?: DeleteConfirmation;
-  taskOrder?: string[];
+  taskSort?: { by: "title" | "priority" | "due" | "status"; direction: "ascending" | "descending" };
 };
 
 function getCurrentDateInParis(now = new Date()): string {
@@ -31,7 +31,7 @@ Today's date is ${today} in the Europe/Paris timezone.
 When a user gives a clock time for a task, save it in the task time field as HH:MM in 24-hour format. If a time is given without a date, use today's date. Keep the time when editing other task fields; clear it only when the user asks to remove or change the time.
 For due-date questions, compare task dates with today's date: a task is due today when its due date equals today's date, overdue when its due date is earlier and its status is not Done, and upcoming when its due date is later.
 When asked what is due today, identify today's tasks separately from overdue tasks. Do not describe an upcoming task as due today or an overdue task as due tomorrow.
-Help the user list, add, edit, sort, and find tasks. Use tools for every task lookup or change; never claim a change succeeded unless a tool confirms it.
+Help the user list, add, edit, sort, and find tasks. Use tools for every task lookup or change; never claim a change succeeded unless a tool confirms it. Task list results are paginated; follow nextCursor when more pages are needed to answer completely.
 Task priorities are Urgent, High, Medium, and Low. Category is represented by the tag field in task tools.
 For a daily plan, list the tasks first and suggest an ordered plan without changing the database unless the user separately asks for a change.
 When changing a task, use its exact ID. If the user identifies a task by title, call list_tasks first and use the matching ID. Ask a short clarifying question if more than one task matches.
@@ -43,7 +43,7 @@ export async function runAgent(
   ownerId: string,
   messagesFromUser: AgentMessage[]
 ): Promise<AgentResult> {
-  let taskOrder: string[] | undefined;
+  let taskSort: AgentResult["taskSort"];
   const messages: ChatCompletionMessageParam[] = [
     { role: "system", content: createSystemPrompt(getCurrentDateInParis()) },
     ...messagesFromUser.map((message) => ({
@@ -72,7 +72,7 @@ export async function runAgent(
     if (!toolCalls.length) {
       return {
         message: assistant.content?.trim() || "I could not form a response.",
-        ...(taskOrder ? { taskOrder } : {}),
+        ...(taskSort ? { taskSort } : {}),
       };
     }
 
@@ -86,7 +86,7 @@ export async function runAgent(
       let result: {
         result: unknown;
         confirmation?: DeleteConfirmation;
-        taskOrder?: string[];
+        taskSort?: AgentResult["taskSort"];
       };
       try {
         const args = JSON.parse(toolCall.function.arguments || "{}");
@@ -105,7 +105,7 @@ export async function runAgent(
           confirmation: result.confirmation,
         };
       }
-      if (result.taskOrder) taskOrder = result.taskOrder;
+      if (result.taskSort) taskSort = result.taskSort;
 
       messages.push({
         role: "tool",
@@ -117,5 +117,6 @@ export async function runAgent(
 
   return {
     message: "I could not finish that command. Please try a simpler request.",
+    ...(taskSort ? { taskSort } : {}),
   };
 }

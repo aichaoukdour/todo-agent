@@ -2,6 +2,7 @@ import { createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import nextEnv from "@next/env";
 import { Pool } from "pg";
+import { isValidDateOnly } from "../lib/tasks/date-validation.mjs";
 
 const { loadEnvConfig } = nextEnv;
 loadEnvConfig(process.cwd());
@@ -93,8 +94,8 @@ function normalizeRows(rows) {
     if (!statuses.has(normalizedStatus)) {
       throw new Error(`Invalid status in sheet row ${index + 2}.`);
     }
-    if (due && !/^\d{4}-\d{2}-\d{2}$/.test(due)) {
-      throw new Error(`Due date in sheet row ${index + 2} must be YYYY-MM-DD.`);
+    if (due && !isValidDateOnly(due)) {
+      throw new Error(`Due date in sheet row ${index + 2} must be a valid YYYY-MM-DD date.`);
     }
 
     return [{

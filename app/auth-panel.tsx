@@ -22,8 +22,14 @@ export function AuthPanel() {
 
     try {
       if (mode === "sign-up") {
-        const result = await authClient.signUp.email({ name: name.trim(), email: email.trim(), password });
+        const result = await authClient.signUp.email({
+          name: name.trim(),
+          email: email.trim(),
+          password,
+          callbackURL: window.location.origin,
+        });
         if (result.error) setError(result.error.message ?? "Could not create your account.");
+        else setNotice("Check your email and follow the verification link before signing in.");
       } else if (mode === "reset") {
         const result = await authClient.requestPasswordReset({
           email: email.trim(),
@@ -33,7 +39,11 @@ export function AuthPanel() {
         else setNotice("If an account exists for that email, a reset link has been sent.");
       } else {
         const result = await authClient.signIn.email({ email: email.trim(), password });
-        if (result.error) setError(result.error.message ?? "Authentication failed.");
+        if (result.error?.code === "EMAIL_NOT_VERIFIED") {
+          setNotice("Verify your email first. We sent another verification link.");
+        } else if (result.error) {
+          setError(result.error.message ?? "Authentication failed.");
+        }
       }
     } catch {
       setError("Could not reach the authentication service.");

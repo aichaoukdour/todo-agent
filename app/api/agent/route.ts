@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { ZodError, z } from "zod";
 import { runAgent } from "../../../lib/agent";
+import { consumeAgentRequest } from "../../../lib/agent-rate-limit";
 import { confirmDelete } from "../../../lib/tools";
 import { getSessionUser } from "../../../lib/session";
 
@@ -52,6 +53,17 @@ export async function POST(request: Request) {
       );
     }
 
+    const rateLimit = await consumeAgentRequest(user.id);
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: "Too many assistant requests. Please try again later." },
+        {
+          status: 429,
+          headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
+        }
+      );
+    }
+
     const result = await runAgent(user.id, body.messages);
     return NextResponse.json(result);
   } catch (error) {
@@ -61,12 +73,13 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+    if (error instanceof SyntaxError) {
+      return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+    }
 
     console.error(error);
     return NextResponse.json(
-      {
-        error: error instanceof Error ? error.message : "Could not run the agent.",
-      },
+      { error: "Could not run the agent. Please try again." },
       { status: 500 }
     );
   }

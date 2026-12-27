@@ -17,7 +17,7 @@ POSTGRES_DB=mydatabase
 
 The app uses `DATABASE_URL` from `.env.local` (the local Compose URL uses `127.0.0.1:5433`). For a hosted PostgreSQL database, replace it with the provider's connection string and use the SSL option required by that provider. Keep `.env` and `.env.local` private; only the example files belong in Git.
 
-Authentication uses Better Auth and the same PostgreSQL database. Set `BETTER_AUTH_URL` to the app origin and `BETTER_AUTH_SECRET` to a random secret with at least 32 characters in `.env.local`. Use an HTTPS origin for production. The app supports email/password registration and sign-in; passwords must be at least 12 characters. Better Auth stores password hashes, users, and sessions in PostgreSQL.
+Authentication uses Better Auth and the same PostgreSQL database. Set `BETTER_AUTH_URL` to the app origin and `BETTER_AUTH_SECRET` to a random secret with at least 32 characters in `.env.local`. Use an HTTPS origin for production. The app supports email/password registration and sign-in; passwords must be at least 12 characters. New accounts must verify their email before signing in. Better Auth stores password hashes, users, and sessions in PostgreSQL.
 
 Create the tables and indexes:
 
@@ -25,13 +25,13 @@ Create the tables and indexes:
 npm run db:migrate
 ```
 
-This applies the task, Better Auth, task ownership, and scheduled-time migrations. Existing tasks are left unassigned so the first account cannot automatically claim data. After creating the account that owns the old tasks, assign them once with:
+This applies the task, Better Auth, task ownership, scheduled-time, and assistant rate-limit migrations. Existing tasks are left unassigned so the first account cannot automatically claim data. After creating the account that owns the old tasks, assign them once with:
 
 ```bash
 npm run db:assign-legacy -- your-email@example.com
 ```
 
-Password reset is available from the sign-in screen. It sends a one-hour reset link through Resend. Set `RESEND_API_KEY` and `RESET_EMAIL_FROM` in `.env.local`; Resend requires the sender domain to be verified. After changing these values, restart the app. Email verification is not enabled. Rate limiting is enabled with Better Auth's in-process storage, which fits a single app instance; multiple instances will need shared rate-limit storage.
+Email verification and password reset use Resend. Set `RESEND_API_KEY` and `RESET_EMAIL_FROM` in `.env.local`; Resend requires the sender domain to be verified. Verification and reset links expire after one hour. Password reset is available from the sign-in screen. After changing email settings, restart the app. The assistant allows 10 requests per account per minute using PostgreSQL-backed rate-limit state. Better Auth rate limiting uses in-process storage, which fits a single app instance; multiple instances need shared Better Auth rate-limit storage.
 
 ## Import existing tasks
 
@@ -41,7 +41,7 @@ Download the current task sheet as a CSV (the dashboard CSV export also works on
 npm run db:import -- ./tasks.csv
 ```
 
-The import accepts `Task,Priority,Due,Status,Category,Notes`, optionally followed by `Created At,Updated At,Completed At`. It inserts rows in one transaction; running it again inserts duplicates.
+The importer accepts the dashboard export format `Task,Priority,Due,Time,Status,Category,Notes`, as well as the legacy `Task,Priority,Due,Status,Category,Notes` format optionally followed by `Created At,Updated At,Completed At`. Scheduled times are preserved when present and require a due date. Imports run in one transaction; running one again inserts duplicates.
 
 When the original sheet credentials remain in `.env.local`, the one-time importer can copy rows directly from the `To-Do` tab. It stops if the PostgreSQL `tasks` table already has rows:
 
@@ -68,7 +68,7 @@ Start at the route handler and follow the call chain:
 5. `lib/db.ts` owns the shared PostgreSQL connection pool.
 6. `lib/auth.ts` configures Better Auth with PostgreSQL, email/password accounts, and database sessions. `lib/session.ts` resolves the current user for protected routes.
 
-The browser task list starts at `app/api/tasks/route.ts` and reads through the same repository.
+The browser task list starts at `app/api/tasks/route.ts` and reads through the same repository. It pages results (`limit` and `cursor`) with a maximum page size of 100; search and category filtering run in PostgreSQL. Dashboard totals and categories come from `/api/tasks/stats`, while `/api/tasks/calendar` returns only the requested 42-day date range. All three operations enforce ownership using the authenticated session. Tasks without due dates remain in the task list and totals but do not appear on the calendar. Recurring tasks are not currently supported.
 
 ## Project structure
 

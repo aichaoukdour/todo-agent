@@ -4,10 +4,12 @@ import { getPool } from "../db";
 import {
   TaskInput,
   TaskPatch,
-  type SortDirection,
+  type TaskStats,
   type Task,
   type TaskSortBy,
+  type SortDirection,
 } from "./model";
+import { isValidDateRange } from "./date-validation.mjs";
 
 type TaskRow = {
   id: string;
@@ -58,12 +60,141 @@ function mapTaskRow(row: TaskRow): Task {
   };
 }
 
-export async function getTasks(ownerId: string): Promise<Task[]> {
+export async function getTasks(
+  ownerId: string,
+  cursor: string | undefined,
+  limit: number,
+  options: {
+    search?: string;
+    tag?: string;
+    sortBy?: TaskSortBy;
+    direction?: SortDirection;
+  } = {}
+): Promise<{ tasks: Task[]; nextCursor: string | null; total: number }> {
+  const offset = cursor ? Number(cursor) : 0;
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    throw new Error("Task page cursor is invalid.");
+  }
+  const conditions = ["owner_id = $1"];
+  const values: (string | number)[] = [ownerId];
+
+  if (options.search) {
+    values.push(options.search);
+    const parameter = `$${values.length}`;
+    conditions.push(
+      `(POSITION(LOWER(${parameter}) IN LOWER(title)) > 0 OR ` +
+        `POSITION(LOWER(${parameter}) IN LOWER(tag)) > 0 OR ` +
+        `POSITION(LOWER(${parameter}) IN LOWER(notes)) > 0 OR ` +
+        `POSITION(LOWER(${parameter}) IN LOWER(priority)) > 0 OR ` +
+        `POSITION(LOWER(${parameter}) IN LOWER(status)) > 0)`
+    );
+  }
+  if (options.tag !== undefined) {
+    values.push(options.tag);
+    conditions.push(`tag = $${values.length}`);
+  }
+
+  const whereClause = conditions.join(" AND ");
+  const sortExpressions: Record<TaskSortBy, string> = {
+    title: "title",
+    priority:
+      "CASE priority WHEN 'Urgent' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 ELSE 3 END",
+    due: "due",
+    status: "CASE status WHEN 'To do' THEN 0 WHEN 'In progress' THEN 1 ELSE 2 END",
+  };
+  const direction =
+    options.direction === "descending" ? "DESC" : "ASC";
+  const orderBy = options.sortBy
+    ? `${sortExpressions[options.sortBy]} ${direction}${
+        options.sortBy === "due" ? " NULLS LAST" : ""
+      }, id ASC`
+    : "id ASC";
+  const pool = getPool();
+  const [pageResult, countResult] = await Promise.all([
+    pool.query<TaskRow>(
+      `SELECT ${taskColumns} FROM tasks
+       WHERE ${whereClause}
+       ORDER BY ${orderBy}
+       LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
+      [...values, limit + 1, offset]
+    ),
+    pool.query<{ total: string }>(
+      `SELECT COUNT(*)::text AS total FROM tasks WHERE ${whereClause}`,
+      values
+    ),
+  ]);
+  const hasMore = pageResult.rows.length > limit;
+  const rows = hasMore ? pageResult.rows.slice(0, limit) : pageResult.rows;
+  const total = Number(countResult.rows[0]?.total ?? 0);
+
+  return {
+    tasks: rows.map(mapTaskRow),
+    nextCursor: hasMore ? String(offset + rows.length) : null,
+    total,
+  };
+}
+
+export async function getTaskStats(ownerId: string): Promise<TaskStats> {
+  const result = await getPool().query<{
+    total_tasks: string;
+    open_tasks: string;
+    due_today_count: string;
+    dated_task_count: string;
+    categories: { tag: string; count: number }[];
+  }>(
+    `SELECT
+       COUNT(*)::text AS total_tasks,
+       COUNT(*) FILTER (WHERE status <> 'Done')::text AS open_tasks,
+       COUNT(*) FILTER (WHERE due = $2::date AND status <> 'Done')::text AS due_today_count,
+       COUNT(*) FILTER (WHERE due IS NOT NULL)::text AS dated_task_count,
+       COALESCE((
+         SELECT json_agg(json_build_object('tag', category.tag, 'count', category.task_count)
+                         ORDER BY category.tag)
+         FROM (
+           SELECT tag, COUNT(*)::int AS task_count
+           FROM tasks
+           WHERE owner_id = $1 AND tag <> ''
+           GROUP BY tag
+         ) AS category
+       ), '[]'::json) AS categories
+     FROM tasks
+     WHERE owner_id = $1`,
+    [ownerId, getTodayInParis()]
+  );
+  const stats = result.rows[0];
+  return {
+    totalTasks: Number(stats.total_tasks),
+    openTasks: Number(stats.open_tasks),
+    dueTodayCount: Number(stats.due_today_count),
+    datedTaskCount: Number(stats.dated_task_count),
+    categories: stats.categories,
+  };
+}
+
+export async function getCalendarTasks(
+  ownerId: string,
+  startDate: string,
+  endDate: string
+): Promise<Task[]> {
+  if (!isValidDateRange(startDate, endDate)) {
+    throw new Error("Calendar date range must contain at most 42 ordered days.");
+  }
+
   const result = await getPool().query<TaskRow>(
-    `SELECT ${taskColumns} FROM tasks WHERE owner_id = $1 ORDER BY id`,
-    [ownerId]
+    `SELECT ${taskColumns} FROM tasks
+     WHERE owner_id = $1 AND due BETWEEN $2::date AND $3::date
+     ORDER BY due, scheduled_time NULLS LAST, id`,
+    [ownerId, startDate, endDate]
   );
   return result.rows.map(mapTaskRow);
+}
+
+export async function getTaskById(ownerId: string, taskId: string): Promise<Task | null> {
+  const result = await getPool().query<TaskRow>(
+    `SELECT ${taskColumns} FROM tasks WHERE id::text = $1 AND owner_id = $2 LIMIT 1`,
+    [taskId, ownerId]
+  );
+  return result.rows[0] ? mapTaskRow(result.rows[0]) : null;
 }
 
 export async function addTask(
@@ -138,23 +269,3 @@ export async function updateTask(
   return result.rows[0] ? mapTaskRow(result.rows[0]) : null;
 }
 
-export async function sortTasks(
-  ownerId: string,
-  by: TaskSortBy,
-  direction: SortDirection
-): Promise<Task[]> {
-  const sortExpressions: Record<TaskSortBy, string> = {
-    title: "title",
-    priority: "CASE priority WHEN 'Urgent' THEN 0 WHEN 'High' THEN 1 WHEN 'Medium' THEN 2 ELSE 3 END",
-    due: "due",
-    status: "CASE status WHEN 'To do' THEN 0 WHEN 'In progress' THEN 1 ELSE 2 END",
-  };
-  const order = direction === "ascending" ? "ASC" : "DESC";
-  const nullOrdering = by === "due" ? " NULLS LAST" : "";
-  const result = await getPool().query<TaskRow>(
-    `SELECT ${taskColumns} FROM tasks WHERE owner_id = $1
-     ORDER BY ${sortExpressions[by]} ${order}${nullOrdering}, id`,
-    [ownerId]
-  );
-  return result.rows.map(mapTaskRow);
-}

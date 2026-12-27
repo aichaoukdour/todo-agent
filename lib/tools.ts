@@ -4,9 +4,9 @@ import { z } from "zod";
 import {
   addTask,
   confirmDelete as confirmDeleteInDatabase,
+  getTaskById,
   getTasks,
   prepareDelete,
-  sortTasks,
   TaskInput,
   TaskPatch,
   taskPriorities,
@@ -14,11 +14,16 @@ import {
   taskStatuses,
   updateTask,
   type Task,
+  type TaskSortBy,
+  type SortDirection,
   type DeleteConfirmation,
 } from "./tasks";
 
 const UpdateInput = z
   .object({ id: z.string().min(1), ...TaskPatch.shape })
+  .strict();
+const ListInput = z
+  .object({ cursor: z.string().regex(/^(0|[1-9]\d*)$/).optional() })
   .strict();
 const DeleteInput = z.object({ id: z.string().min(1) }).strict();
 const SortInput = z
@@ -33,8 +38,12 @@ export const taskTools: ChatCompletionTool[] = [
     type: "function",
     function: {
       name: "list_tasks",
-      description: "List the tasks currently stored in PostgreSQL.",
-      parameters: { type: "object", properties: {}, additionalProperties: false },
+      description: "List one page of the user's tasks. If nextCursor is returned and more tasks are needed, call again with that cursor.",
+      parameters: {
+        type: "object",
+        properties: { cursor: { type: "string", description: "Cursor returned by a previous list_tasks call" } },
+        additionalProperties: false,
+      },
     },
   },
   {
@@ -119,11 +128,14 @@ export async function runTaskTool(
 ): Promise<{
   result: unknown;
   confirmation?: DeleteConfirmation;
-  taskOrder?: string[];
+  taskSort?: { by: TaskSortBy; direction: SortDirection };
 }> {
   switch (name) {
     case "list_tasks":
-      return { result: await getTasks(ownerId) };
+      {
+        const { cursor } = ListInput.parse(input);
+        return { result: await getTasks(ownerId, cursor, 100) };
+      }
 
     case "add_task":
       return { result: await addTask(ownerId, TaskInput.parse(input)) };
@@ -136,7 +148,7 @@ export async function runTaskTool(
 
     case "request_delete_confirmation": {
       const { id } = DeleteInput.parse(input);
-      const task = (await getTasks(ownerId)).find((item) => item.id === id);
+      const task = await getTaskById(ownerId, id);
       if (!task) return { result: { error: "Task not found" } };
       const confirmation = await prepareDelete(ownerId, task);
       return {
@@ -152,10 +164,9 @@ export async function runTaskTool(
 
     case "sort_tasks": {
       const { by, direction } = SortInput.parse(input);
-      const sortedTasks = await sortTasks(ownerId, by, direction);
       return {
-        result: { sorted: sortedTasks, by, direction },
-        taskOrder: sortedTasks.map((task) => task.id),
+        result: { sorted: true, by, direction },
+        taskSort: { by, direction },
       };
     }
 

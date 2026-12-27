@@ -1,5 +1,12 @@
 export { confirmDelete, prepareDelete } from "./delete-confirmations";
-export { addTask, getTasks, sortTasks, updateTask } from "./repository";
+export {
+  addTask,
+  getCalendarTasks,
+  getTaskById,
+  getTasks,
+  getTaskStats,
+  updateTask,
+} from "./repository";
 export {
   TaskInput,
   TaskPatch,
@@ -8,4 +15,7 @@ export {
   taskStatuses,
   type DeleteConfirmation,
   type Task,
+  type TaskStats,
+  type TaskSortBy,
+  type SortDirection,
 } from "./model";
