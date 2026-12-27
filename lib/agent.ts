@@ -3,6 +3,10 @@ import type { ChatCompletionMessageParam } from "groq-sdk/resources/chat/complet
 import { getGroqClient, getModel } from "./llm";
 import { runTaskTool, taskTools } from "./tools";
 import type { DeleteConfirmation } from "./tasks";
+import {
+  getApplicationTimeZone,
+  getCurrentDateInTimeZone,
+} from "./application-timezone.mjs";
 
 export type AgentMessage = { role: "user" | "assistant"; content: string };
 
@@ -12,22 +16,9 @@ export type AgentResult = {
   taskSort?: { by: "title" | "priority" | "due" | "status"; direction: "ascending" | "descending" };
 };
 
-function getCurrentDateInParis(now = new Date()): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Paris",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(now);
-  const part = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((item) => item.type === type)?.value ?? "";
-
-  return `${part("year")}-${part("month")}-${part("day")}`;
-}
-
-function createSystemPrompt(today: string): string {
+function createSystemPrompt(today: string, timeZone: string): string {
   return `You are the task assistant for a PostgreSQL-backed task list.
-Today's date is ${today} in the Europe/Paris timezone.
+Today's date is ${today} in the ${timeZone} timezone.
 When a user gives a clock time for a task, save it in the task time field as HH:MM in 24-hour format. If a time is given without a date, use today's date. Keep the time when editing other task fields; clear it only when the user asks to remove or change the time.
 For due-date questions, compare task dates with today's date: a task is due today when its due date equals today's date, overdue when its due date is earlier and its status is not Done, and upcoming when its due date is later.
 When asked what is due today, identify today's tasks separately from overdue tasks. Do not describe an upcoming task as due today or an overdue task as due tomorrow.
@@ -44,8 +35,12 @@ export async function runAgent(
   messagesFromUser: AgentMessage[]
 ): Promise<AgentResult> {
   let taskSort: AgentResult["taskSort"];
+  const timeZone = getApplicationTimeZone();
   const messages: ChatCompletionMessageParam[] = [
-    { role: "system", content: createSystemPrompt(getCurrentDateInParis()) },
+    {
+      role: "system",
+      content: createSystemPrompt(getCurrentDateInTimeZone(timeZone), timeZone),
+    },
     ...messagesFromUser.map((message) => ({
       role: message.role,
       content: message.content,

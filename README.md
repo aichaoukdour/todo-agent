@@ -9,6 +9,8 @@ Docker Compose is the only supported local development database setup; you do no
 
 The Compose service reads its PostgreSQL settings from `.env`. It runs the `postgres:15-alpine` container and publishes container port `5432` as host port `5433`. The app connects to `127.0.0.1:5433`; do not point the local app at a host-installed PostgreSQL server on port `5432`.
 
+Set `APP_TIME_ZONE` in `.env.local` to an IANA timezone for the application. It defaults to `Africa/Casablanca`; the assistant's interpretation of "today", dashboard due-today totals, and date fallbacks for time-only task scheduling all use this timezone. Restart the app after changing the setting.
+
 ```env
 POSTGRES_USER=myuser
 POSTGRES_PASSWORD=your-local-password

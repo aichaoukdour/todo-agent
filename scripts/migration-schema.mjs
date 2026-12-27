@@ -169,12 +169,7 @@ function normalizeSql(value) {
     .trim();
 }
 
-export async function inspectMigration(client, filename) {
-  const expected = checks[filename];
-  if (!expected) {
-    throw new Error(`No schema baseline checks are defined for migration ${filename}.`);
-  }
-
+async function loadSchemaSnapshot(client) {
   const columnResult = await client.query(`
     SELECT table_name, column_name, data_type, is_nullable, is_identity,
            identity_generation, column_default
@@ -209,18 +204,22 @@ export async function inspectMigration(client, filename) {
     WHERE namespace.nspname = current_schema()
   `);
 
-  const columns = new Map(
-    columnResult.rows.map((row) => [`${row.table_name}.${row.column_name}`, row])
-  );
-  const constraints = new Map(
-    constraintResult.rows.map((row) => [`${row.table_name}.${row.name}`, row])
-  );
-  const indexes = new Map(indexResult.rows.map((row) => [row.name, row]));
-  const missing = [];
+  return {
+    columns: new Map(
+      columnResult.rows.map((row) => [`${row.table_name}.${row.column_name}`, row])
+    ),
+    constraints: new Map(
+      constraintResult.rows.map((row) => [`${row.table_name}.${row.name}`, row])
+    ),
+    indexes: new Map(indexResult.rows.map((row) => [row.name, row])),
+  };
+}
 
-  for (const [table, tableColumns] of Object.entries(expected.columns)) {
+function findMissingColumns(expectedColumns, actualColumns) {
+  const missing = [];
+  for (const [table, tableColumns] of Object.entries(expectedColumns)) {
     for (const [name, spec] of Object.entries(tableColumns)) {
-      const actual = columns.get(`${table}.${name}`);
+      const actual = actualColumns.get(`${table}.${name}`);
       if (
         !actual ||
         actual.data_type !== spec.type ||
@@ -232,9 +231,13 @@ export async function inspectMigration(client, filename) {
       }
     }
   }
+  return missing;
+}
 
-  for (const [table, name, definition] of expected.constraints) {
-    const actual = constraints.get(`${table}.${name}`);
+function findMissingConstraints(expectedConstraints, actualConstraints) {
+  const missing = [];
+  for (const [table, name, definition] of expectedConstraints) {
+    const actual = actualConstraints.get(`${table}.${name}`);
     if (
       !actual ||
       !actual.convalidated ||
@@ -243,9 +246,13 @@ export async function inspectMigration(client, filename) {
       missing.push(`constraint ${table}.${name}`);
     }
   }
+  return missing;
+}
 
-  for (const [name, spec] of Object.entries(expected.indexes)) {
-    const actual = indexes.get(name);
+function findMissingIndexes(expectedIndexes, actualIndexes) {
+  const missing = [];
+  for (const [name, spec] of Object.entries(expectedIndexes)) {
+    const actual = actualIndexes.get(name);
     if (
       !actual ||
       actual.table_name !== spec.table ||
@@ -258,6 +265,20 @@ export async function inspectMigration(client, filename) {
       missing.push(`index ${name}`);
     }
   }
+  return missing;
+}
 
+export async function inspectMigration(client, filename) {
+  const expected = checks[filename];
+  if (!expected) {
+    throw new Error(`No schema baseline checks are defined for migration ${filename}.`);
+  }
+
+  const actual = await loadSchemaSnapshot(client);
+  const missing = [
+    ...findMissingColumns(expected.columns, actual.columns),
+    ...findMissingConstraints(expected.constraints, actual.constraints),
+    ...findMissingIndexes(expected.indexes, actual.indexes),
+  ];
   return { complete: missing.length === 0, missing };
 }

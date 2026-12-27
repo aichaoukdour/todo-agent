@@ -11,6 +11,7 @@ import {
 } from "./model";
 import { isValidDateRange } from "./date-validation.mjs";
 import { resolveScheduleUpdate } from "./schedule-update.mjs";
+import { getCurrentApplicationDate } from "../application-timezone.mjs";
 
 type TaskRow = {
   id: string;
@@ -32,18 +33,6 @@ const taskColumns = `
   status, tag, notes,
   created_at, updated_at, completed_at
 `;
-
-function getTodayInParis(): string {
-  const parts = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/Paris",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const value = (type: Intl.DateTimeFormatPartTypes) =>
-    parts.find((part) => part.type === type)?.value ?? "";
-  return `${value("year")}-${value("month")}-${value("day")}`;
-}
 
 function mapTaskRow(row: TaskRow): Task {
   return {
@@ -160,7 +149,7 @@ export async function getTaskStats(ownerId: string): Promise<TaskStats> {
        ), '[]'::json) AS categories
      FROM tasks
      WHERE owner_id = $1`,
-    [ownerId, getTodayInParis()]
+    [ownerId, getCurrentApplicationDate()]
   );
   const stats = result.rows[0];
   return {
@@ -211,7 +200,7 @@ export async function addTask(
       ownerId,
       input.title,
       input.priority ?? "Medium",
-      input.due || (input.time ? getTodayInParis() : ""),
+      input.due || (input.time ? getCurrentApplicationDate() : ""),
       input.time ?? "",
       input.status ?? "To do",
       input.tag ?? "",
@@ -235,7 +224,7 @@ export async function updateTask(
   const schedule = resolveScheduleUpdate(
     patch.due,
     patch.time,
-    getTodayInParis()
+    getCurrentApplicationDate()
   );
 
   if (patch.title !== undefined) addAssignment("title", patch.title);
