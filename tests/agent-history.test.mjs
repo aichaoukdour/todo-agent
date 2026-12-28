@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { toAgentMessage } from "../lib/agent-history.mjs";
+import {
+  buildActiveTurnQuery,
+  buildExistingTurnQuery,
+  buildRecentTurnsQuery,
+  RECENT_TURN_LIMIT,
+  toAgentMessage,
+} from "../lib/agent-history.mjs";
 
 const stored = (role, content, options = {}) => ({
   role,
@@ -50,4 +56,41 @@ test("rejects incomplete stored tool results instead of sending malformed histor
     () => toAgentMessage(stored("tool", null)),
     /Stored tool result is incomplete/
   );
+});
+
+test("limits history to completed turns older than the active turn", () => {
+  const query = buildRecentTurnsQuery("conversation-1", "owner-1", "42");
+
+  assert.match(query.text, /conversation\.id = \$1/);
+  assert.match(query.text, /conversation\.owner_id = \$2/);
+  assert.match(query.text, /turn\.status = 'completed'/);
+  assert.match(query.text, /turn\.id < \$3/);
+  assert.match(query.text, /ORDER BY turn\.id DESC\s+LIMIT \$4/);
+  assert.deepEqual(query.values, [
+    "conversation-1",
+    "owner-1",
+    "42",
+    RECENT_TURN_LIMIT,
+  ]);
+  assert.equal(RECENT_TURN_LIMIT, 6);
+});
+
+test("looks up duplicate requests only within the authenticated conversation", () => {
+  const query = buildExistingTurnQuery("conversation-1", "owner-1", "request-1");
+
+  assert.match(query.text, /conversation\.id = \$1/);
+  assert.match(query.text, /conversation\.owner_id = \$2/);
+  assert.match(query.text, /turn\.request_id = \$3/);
+  assert.match(query.text, /FOR UPDATE OF turn/);
+  assert.deepEqual(query.values, ["conversation-1", "owner-1", "request-1"]);
+});
+
+test("looks up active turns only within the authenticated conversation", () => {
+  const query = buildActiveTurnQuery("conversation-1", "owner-1");
+
+  assert.match(query.text, /conversation\.id = \$1/);
+  assert.match(query.text, /conversation\.owner_id = \$2/);
+  assert.match(query.text, /turn\.status = 'in_progress'/);
+  assert.match(query.text, /LIMIT 1/);
+  assert.deepEqual(query.values, ["conversation-1", "owner-1"]);
 });

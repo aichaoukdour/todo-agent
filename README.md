@@ -3,7 +3,7 @@
 A productivity dashboard for managing tasks with calendar views, search, and CSV export. Built with Next.js, PostgreSQL, and a Groq-powered assistant for task management.
 Tasks can be added, edited, listed, and sorted in chat, with optional due dates and scheduled times. A time without a date is scheduled for today. Deletion requires a confirmation and the confirmation expires after five minutes.
 
-Conversations are stored per account in PostgreSQL, including assistant responses and tool interactions. The browser sends only the new user message; the server replays the six most recent completed turns, so follow-ups such as “Tomorrow” retain their context without trusting client-supplied assistant messages. Older turns remain stored in the transcript.
+Conversations are stored per account in PostgreSQL, including assistant responses and tool interactions. The browser sends only the new user message; the server replays the six most recent completed turns, so follow-ups such as “Tomorrow” retain their context without trusting client-supplied assistant messages. Older turns remain stored in the transcript. Only one turn may be active per conversation; distinct requests sent while a turn is unfinished are rejected with `409`. An unfinished turn left by a server crash continues to block the conversation; check whether its task changes took effect before starting a new conversation. Message requests carry a stable request ID, so retrying an unresolved request will not execute its tools a second time.
 
 ## Run the local database with Docker
 
@@ -25,7 +25,7 @@ docker compose exec postgres pg_isready -U myuser -d mydatabase
 npm run db:migrate
 ```
 
-This applies the task, Better Auth, task ownership, scheduled-time, assistant rate-limit, and persistent conversation migrations. Migration `008_require_task_owner.sql` refuses to enforce `NOT NULL` while any task is unowned; it never guesses which account owns existing data. If this happens, create and verify the correct account, inspect the unowned tasks, and use the bulk assignment command only if every unowned task belongs to that same account:
+This applies the task, Better Auth, task ownership, scheduled-time, assistant rate-limit, persistent conversation, and agent request-idempotency migrations. Migration `008_require_task_owner.sql` refuses to enforce `NOT NULL` while any task is unowned; it never guesses which account owns existing data. If this happens, create and verify the correct account, inspect the unowned tasks, and use the bulk assignment command only if every unowned task belongs to that same account:
 
 ```bash
 npm run db:assign-legacy -- your-email@example.com --confirm-all-unowned
@@ -109,6 +109,7 @@ lib/tools.ts                 Assistant task tools
 db/migrations/               SQL schema migrations
 db/migrations/008_require_task_owner.sql  Refuses unowned tasks and enforces task ownership
 db/migrations/009_agent_conversations.sql Persistent assistant conversation schema
+db/migrations/010_agent_turn_idempotency.sql Prevents replaying an existing agent request
 scripts/migrate.mjs          Applies the SQL migrations
 scripts/assign-legacy-tasks.mjs  Assigns verified legacy task ownership explicitly
 scripts/import-csv.mjs       Imports dashboard CSV exports for a verified owner

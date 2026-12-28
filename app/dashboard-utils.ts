@@ -23,6 +23,8 @@ export type ChatMessage = {
   role: "user" | "assistant";
   content: string;
   confirmation?: Confirmation;
+  requestId?: string;
+  turnStatus?: "in_progress" | "completed" | "failed";
 };
 
 export type ConversationSummary = {

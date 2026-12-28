@@ -4,10 +4,16 @@ import type {
   ChatCompletionMessageToolCall,
 } from "groq-sdk/resources/chat/completions";
 import { getPool } from "./db";
-import { toAgentMessage } from "./agent-history.mjs";
+import { startAgentTurnOnce } from "./agent-idempotency.mjs";
+import {
+  buildActiveTurnQuery,
+  buildExistingTurnQuery,
+  buildRecentTurnsQuery,
+  toAgentMessage,
+} from "./agent-history.mjs";
 import type { AgentMessage } from "./agent";
 
-const RECENT_TURN_LIMIT = 6;
+export type AgentTurnStatus = "in_progress" | "completed" | "failed";
 
 type ConversationConfirmation = {
   token: string;
@@ -26,6 +32,8 @@ export type ConversationMessage = {
   role: "user" | "assistant";
   content: string;
   confirmation?: ConversationConfirmation;
+  requestId?: string;
+  turnStatus?: AgentTurnStatus;
 };
 
 type ConversationRow = {
@@ -41,6 +49,11 @@ type StoredMessageRow = {
   tool_calls: ChatCompletionMessageToolCall[] | null;
   tool_call_id: string | null;
   confirmation: ConversationConfirmation | null;
+};
+
+type StoredConversationMessageRow = StoredMessageRow & {
+  request_id: string;
+  turn_status: AgentTurnStatus;
 };
 
 export class AgentConversationNotFoundError extends Error {
@@ -100,9 +113,10 @@ export async function getAgentConversation(
   const conversation = conversationResult.rows[0];
   if (!conversation) return null;
 
-  const messageResult = await pool.query<StoredMessageRow>(
+  const messageResult = await pool.query<StoredConversationMessageRow>(
     `SELECT message.id::text, message.role, message.content,
             message.tool_calls, message.tool_call_id,
+            turn.request_id::text AS request_id, turn.status AS turn_status,
             CASE
               WHEN confirmation.token IS NULL THEN NULL
               ELSE jsonb_build_object(
@@ -143,6 +157,12 @@ export async function getAgentConversation(
         role: message.role,
         content: message.content,
         ...(message.confirmation ? { confirmation: message.confirmation } : {}),
+        ...(message.role === "user"
+          ? {
+              requestId: message.request_id,
+              turnStatus: message.turn_status,
+            }
+          : {}),
       }];
     }),
   };
@@ -151,8 +171,13 @@ export async function getAgentConversation(
 export async function startAgentTurn(
   ownerId: string,
   conversationId: string,
+  requestId: string,
   userMessage: string
-): Promise<string> {
+): Promise<{
+  turnId: string;
+  status: AgentTurnStatus;
+  kind: "created" | "duplicate" | "active";
+}> {
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
@@ -164,13 +189,42 @@ export async function startAgentTurn(
     );
     if (!conversation.rows[0]) throw new AgentConversationNotFoundError();
 
-    const turn = await client.query<{ id: string }>(
-      `INSERT INTO agent_conversation_turns (conversation_id, status)
-       VALUES ($1, 'in_progress')
-       RETURNING id::text`,
-      [conversationId]
+    const turn = await startAgentTurnOnce(
+      async () => {
+        const existingQuery = buildExistingTurnQuery(
+          conversationId,
+          ownerId,
+          requestId
+        );
+        const result = await client.query<{
+          id: string;
+          status: AgentTurnStatus;
+        }>(existingQuery.text, existingQuery.values);
+        return result.rows[0] ?? null;
+      },
+      async () => {
+        const activeQuery = buildActiveTurnQuery(conversationId, ownerId);
+        const result = await client.query<{ id: string }>(
+          activeQuery.text,
+          activeQuery.values
+        );
+        return result.rows[0] ?? null;
+      },
+      async () => {
+        const result = await client.query<{ id: string }>(
+          `INSERT INTO agent_conversation_turns (conversation_id, request_id, status)
+           VALUES ($1, $2, 'in_progress')
+           RETURNING id::text`,
+          [conversationId, requestId]
+        );
+        return result.rows[0].id;
+      }
     );
-    const turnId = turn.rows[0].id;
+    if (turn.kind !== "created") {
+      await client.query("COMMIT");
+      return turn;
+    }
+    const turnId = turn.turnId;
 
     await client.query(
       `INSERT INTO agent_conversation_messages (turn_id, role, content)
@@ -190,7 +244,7 @@ export async function startAgentTurn(
       [conversationId, userMessage, ownerId]
     );
     await client.query("COMMIT");
-    return turnId;
+    return turn;
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
@@ -205,17 +259,14 @@ export async function getRecentAgentHistory(
   currentTurnId: string
 ): Promise<AgentMessage[]> {
   const pool = getPool();
+  const recentTurnsQuery = buildRecentTurnsQuery(
+    conversationId,
+    ownerId,
+    currentTurnId
+  );
   const recentTurns = await pool.query<{ id: string }>(
-    `SELECT turn.id::text
-     FROM agent_conversation_turns AS turn
-     JOIN agent_conversations AS conversation
-       ON conversation.id = turn.conversation_id
-     WHERE conversation.id = $1
-       AND conversation.owner_id = $2
-       AND turn.status = 'completed'
-     ORDER BY turn.id DESC
-     LIMIT $3`,
-    [conversationId, ownerId, RECENT_TURN_LIMIT]
+    recentTurnsQuery.text,
+    recentTurnsQuery.values
   );
   const turnIds = [...recentTurns.rows.map((turn) => turn.id), currentTurnId];
   const messages = await pool.query<StoredMessageRow>(

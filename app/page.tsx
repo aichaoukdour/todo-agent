@@ -72,6 +72,11 @@ export default function Page() {
   const statsRequestVersionRef = useRef(0);
   const calendarRequestVersionRef = useRef(0);
   const conversationRequestVersionRef = useRef(0);
+  const pendingAgentRequestRef = useRef<{
+    conversationId: string;
+    content: string;
+    requestId: string;
+  } | null>(null);
 
   const loadTasks = useCallback(async (append = false) => {
     const cursor = append ? taskNextCursorRef.current : null;
@@ -316,6 +321,7 @@ export default function Page() {
     setAgentBusy(true);
     setError("");
     let conversationId = selectedConversationId;
+    let responseStatus: number | null = null;
 
     try {
       if (!conversationId) {
@@ -324,7 +330,29 @@ export default function Page() {
         conversationId = createdId;
       }
 
-      setMessages((current) => [...current, { role: "user", content }]);
+      const pendingRequest = pendingAgentRequestRef.current;
+      const unresolvedTurn = [...messages].reverse().find(
+        (message) =>
+          message.role === "user" &&
+          message.content === content &&
+          message.requestId &&
+          message.turnStatus !== "completed"
+      );
+      const requestId =
+        pendingRequest?.conversationId === conversationId &&
+        pendingRequest.content === content
+          ? pendingRequest.requestId
+          : unresolvedTurn?.requestId ?? crypto.randomUUID();
+      pendingAgentRequestRef.current = {
+        conversationId,
+        content,
+        requestId,
+      };
+
+      setMessages((current) => [
+        ...current,
+        { role: "user", content, requestId, turnStatus: "in_progress" },
+      ]);
       setDraft("");
       const response = await fetch("/api/agent", {
         method: "POST",
@@ -332,12 +360,22 @@ export default function Page() {
         body: JSON.stringify({
           action: "message",
           conversationId,
+          requestId,
           content,
         }),
       });
-      const result = (await response.json()) as AgentResponse;
-      if (!response.ok) throw new Error(result.error ?? "The agent request failed");
+      const result = (await response.json()) as AgentResponse & {
+        requestStatus?: "in_progress" | "completed" | "failed";
+      };
+      responseStatus = response.status;
+      if (!response.ok) {
+        if (result.requestStatus === "completed") {
+          pendingAgentRequestRef.current = null;
+        }
+        throw new Error(result.error ?? "The agent request failed");
+      }
 
+      pendingAgentRequestRef.current = null;
       await loadConversation(conversationId);
       if (result.taskSort) {
         setTaskSort(result.taskSort);
@@ -352,7 +390,7 @@ export default function Page() {
         storedMessages?.at(-2)?.role === "user" &&
         storedMessages.at(-2)?.content === content &&
         storedMessages.at(-1)?.role === "assistant";
-      if (!requestWasStored) {
+      if (!requestWasStored || responseStatus === 409) {
         setMessages((current) => [
           ...current,
           {

@@ -70,11 +70,34 @@ export async function POST(request: Request) {
 
     let turnId: string | undefined;
     try {
-      const currentTurnId = await startAgentTurn(
+      const turn = await startAgentTurn(
         user.id,
         body.conversationId,
+        body.requestId,
         body.content
       );
+      if (turn.kind === "active") {
+        return NextResponse.json(
+          {
+            error:
+              "This conversation has an unfinished request. Wait for it to complete; if it is stuck, check whether its task changes took effect before starting a new conversation.",
+          },
+          { status: 409 }
+        );
+      }
+      if (turn.kind === "duplicate") {
+        return NextResponse.json(
+          {
+            error:
+              turn.status === "completed"
+                ? "This request was already completed. Its response is in the conversation."
+                : "This request was already received and will not be repeated. Check its existing turn before trying again.",
+            requestStatus: turn.status,
+          },
+          { status: 409 }
+        );
+      }
+      const currentTurnId = turn.turnId;
       turnId = currentTurnId;
       const history = await getRecentAgentHistory(
         user.id,

@@ -227,6 +227,21 @@ const checks = {
       task_delete_confirmations_conversation_idx: index("task_delete_confirmations", ["owner_id", "conversation_id", "expires_at"]),
     },
   },
+  "010_agent_turn_idempotency.sql": {
+    columns: {
+      agent_conversation_turns: {
+        request_id: column("uuid"),
+      },
+    },
+    constraints: [],
+    indexes: {
+      agent_conversation_turns_request_idx: index(
+        "agent_conversation_turns",
+        ["conversation_id", "request_id"],
+        { unique: true }
+      ),
+    },
+  },
 };
 
 function normalizeSql(value) {
