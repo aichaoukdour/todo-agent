@@ -167,6 +167,15 @@ const checks = {
     constraints: [],
     indexes: {},
   },
+  "008_require_task_owner.sql": {
+    columns: {
+      tasks: {
+        owner_id: column("text"),
+      },
+    },
+    constraints: [],
+    indexes: {},
+  },
 };
 
 function normalizeSql(value) {

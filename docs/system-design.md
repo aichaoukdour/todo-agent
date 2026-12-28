@@ -147,3 +147,4 @@ The reset request intentionally returns a generic success message. A server log 
 - `lib/agent.ts`, `lib/llm.ts`, and `lib/tools.ts`: Groq calls and task tool dispatch.
 - `lib/db.ts` and `lib/tasks/repository.ts`: PostgreSQL pool and task queries.
 - `db/migrations/005_add_owner_id_page_index.sql` and `006_agent_request_limits.sql`: task-page index and shared assistant rate-limit storage.
+- `db/migrations/008_require_task_owner.sql`: refuses unowned tasks and enforces non-null task ownership without guessing their account.

@@ -3,10 +3,12 @@ import { readFile } from "node:fs/promises";
 import nextEnv from "@next/env";
 import { Pool } from "pg";
 import { isValidDateOnly } from "../lib/tasks/date-validation.mjs";
+import { getVerifiedOwnerId, parseOwnerEmailArgument } from "./import-owner.mjs";
 
 const { loadEnvConfig } = nextEnv;
 loadEnvConfig(process.cwd());
 
+const ownerEmail = parseOwnerEmailArgument(process.argv.slice(2));
 const tabName = "To-Do";
 const taskHeaders = ["Task", "Priority", "Due", "Status", "Category", "Notes"];
 const activityHeaders = ["Created At", "Updated At", "Completed At"];
@@ -132,25 +134,27 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const client = await pool.connect();
 
 try {
+  await client.query("BEGIN");
+  const ownerId = await getVerifiedOwnerId(client, ownerEmail);
   const existing = await client.query("SELECT COUNT(*)::text AS count FROM tasks");
   if (Number(existing.rows[0].count) > 0) {
     throw new Error("The PostgreSQL tasks table is not empty; import stopped to avoid duplicates.");
   }
 
-  await client.query("BEGIN");
   for (const task of tasks) {
     try {
       await client.query(
         `INSERT INTO tasks (
-           title, priority, due, status, tag, notes,
+           owner_id, title, priority, due, status, tag, notes,
            created_at, updated_at, completed_at
          ) VALUES (
-           $1, $2, NULLIF($3, '')::date, $4, $5, $6,
-           COALESCE(NULLIF($7, '')::timestamptz, NOW()),
+           $1, $2, $3, NULLIF($4, '')::date, $5, $6, $7,
            COALESCE(NULLIF($8, '')::timestamptz, NOW()),
-           COALESCE(NULLIF($9, '')::timestamptz, CASE WHEN $4 = 'Done' THEN NOW() ELSE NULL END)
+           COALESCE(NULLIF($9, '')::timestamptz, NOW()),
+           COALESCE(NULLIF($10, '')::timestamptz, CASE WHEN $5 = 'Done' THEN NOW() ELSE NULL END)
          )`,
         [
+          ownerId,
           task.title,
           task.priority,
           task.due,

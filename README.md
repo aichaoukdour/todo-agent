@@ -23,11 +23,22 @@ docker compose exec postgres pg_isready -U myuser -d mydatabase
 npm run db:migrate
 ```
 
-This applies the task, Better Auth, task ownership, scheduled-time, and assistant rate-limit migrations. Existing tasks are left unassigned so the first account cannot automatically claim data. After creating the account that owns the old tasks, assign them once with:
+This applies the task, Better Auth, task ownership, scheduled-time, and assistant rate-limit migrations. Migration `008_require_task_owner.sql` refuses to enforce `NOT NULL` while any task is unowned; it never guesses which account owns existing data. If this happens, create and verify the correct account, inspect the unowned tasks, and use the bulk assignment command only if every unowned task belongs to that same account:
 
 ```bash
-npm run db:assign-legacy -- your-email@example.com
+npm run db:assign-legacy -- your-email@example.com --confirm-all-unowned
 ```
+
+The command requires a verified account and explicit confirmation because it assigns every currently unowned task to that account. Inspect the rows before running it:
+
+```sql
+SELECT id, title, created_at
+FROM tasks
+WHERE owner_id IS NULL
+ORDER BY id;
+```
+
+If unowned tasks have different owners or you cannot verify their owner, do not run the bulk command; prepare an explicit per-task ownership mapping instead. Rerun `npm run db:migrate` after ownership is resolved.
 
 Migration runs are serialized with a PostgreSQL advisory lock and each migration is transactional. The runner records successful migrations and SHA-256 checksums in `schema_migrations`, and refuses to run if an applied SQL file has changed; create a new migration instead of editing applied SQL. On databases that predate this tracking, it verifies each migration's expected schema before recording it as a baseline. Existing filename-only history receives checksums only after the corresponding schema is verified; if the schema is partial or inconsistent, the command stops rather than recording it as applied.
 
@@ -44,15 +55,15 @@ Email verification and password reset use Resend. Set `RESEND_API_KEY` and `RESE
 Download the current task sheet as a CSV (the dashboard CSV export also works once connected), then import that file after running the migration:
 
 ```bash
-npm run db:import -- ./tasks.csv
+npm run db:import -- ./tasks.csv --owner-email your-email@example.com
 ```
 
-The importer accepts the dashboard export format `Task,Priority,Due,Time,Status,Category,Notes`, as well as the legacy `Task,Priority,Due,Status,Category,Notes` format optionally followed by `Created At,Updated At,Completed At`. Scheduled times are preserved when present and require a due date. Imports run in one transaction; running one again inserts duplicates.
+The import requires the email of an existing verified account and assigns every imported task to that account. The importer accepts the dashboard export format `Task,Priority,Due,Time,Status,Category,Notes`, as well as the legacy `Task,Priority,Due,Status,Category,Notes` format optionally followed by `Created At,Updated At,Completed At`. Scheduled times are preserved when present and require a due date. Imports run in one transaction; running one again inserts duplicates.
 
 When the original sheet credentials remain in `.env.local`, the one-time importer can copy rows directly from the `To-Do` tab. It stops if the PostgreSQL `tasks` table already has rows:
 
 ```bash
-npm run db:import-sheet
+npm run db:import-sheet -- --owner-email your-email@example.com
 ```
 
 ## Run locally
@@ -92,7 +103,9 @@ lib/tasks/delete-confirmations.ts  Transactional delete confirmation
 lib/tasks/index.ts           Task module exports
 lib/tools.ts                 Assistant task tools
 db/migrations/               SQL schema migrations
+db/migrations/008_require_task_owner.sql  Refuses unowned tasks and enforces task ownership
 scripts/migrate.mjs          Applies the SQL migrations
-scripts/assign-legacy-tasks.mjs  Assigns pre-auth tasks to their owner
-scripts/import-csv.mjs       Imports dashboard CSV exports
+scripts/assign-legacy-tasks.mjs  Assigns verified legacy task ownership explicitly
+scripts/import-csv.mjs       Imports dashboard CSV exports for a verified owner
+scripts/import-google-sheet.mjs  Imports Google Sheets tasks for a verified owner
 ```

@@ -2,15 +2,17 @@ import { readFile } from "node:fs/promises";
 import nextEnv from "@next/env";
 import { Pool } from "pg";
 import { getCsvFormat, getCsvTask, parseCsv } from "./csv-utils.mjs";
+import { getVerifiedOwnerId, parseOwnerEmailArgument } from "./import-owner.mjs";
 import { isValidDateOnly } from "../lib/tasks/date-validation.mjs";
 
 const { loadEnvConfig } = nextEnv;
 loadEnvConfig(process.cwd());
 
-const filePath = process.argv[2];
-if (!filePath) {
-  throw new Error("Usage: npm run db:import -- <tasks.csv>");
+const [filePath, ...ownerArgs] = process.argv.slice(2);
+if (!filePath || filePath.startsWith("--")) {
+  throw new Error("Usage: npm run db:import -- <tasks.csv> --owner-email <verified-account-email>");
 }
+const ownerEmail = parseOwnerEmailArgument(ownerArgs);
 if (!process.env.DATABASE_URL) {
   throw new Error("Set DATABASE_URL before importing tasks.");
 }
@@ -22,6 +24,7 @@ const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 const client = await pool.connect();
 try {
   await client.query("BEGIN");
+  const ownerId = await getVerifiedOwnerId(client, ownerEmail);
   for (const [index, row] of rows.slice(1).entries()) {
     const expectedLength = format.scheduledTime ? 7 : format.timestamps ? 9 : 6;
     if (row.length !== expectedLength) {
@@ -40,15 +43,16 @@ try {
     }
     await client.query(
       `INSERT INTO tasks (
-         title, priority, due, scheduled_time, status, tag, notes,
+         owner_id, title, priority, due, scheduled_time, status, tag, notes,
          created_at, updated_at, completed_at
        ) VALUES (
-         $1, $2, NULLIF($3, '')::date, NULLIF($4, '')::time, $5, $6, $7,
-         COALESCE(NULLIF($8, '')::timestamptz, NOW()),
+         $1, $2, $3, NULLIF($4, '')::date, NULLIF($5, '')::time, $6, $7, $8,
          COALESCE(NULLIF($9, '')::timestamptz, NOW()),
-         COALESCE(NULLIF($10, '')::timestamptz, CASE WHEN $5 = 'Done' THEN NOW() ELSE NULL END)
+         COALESCE(NULLIF($10, '')::timestamptz, NOW()),
+         COALESCE(NULLIF($11, '')::timestamptz, CASE WHEN $6 = 'Done' THEN NOW() ELSE NULL END)
        )`,
       [
+        ownerId,
         task.title.trim(),
         task.priority || "Medium",
         task.due,
