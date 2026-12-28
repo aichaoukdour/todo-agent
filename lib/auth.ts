@@ -11,10 +11,34 @@ if (!secret || secret.length < 32) {
   throw new Error("Set BETTER_AUTH_SECRET to a random value of at least 32 characters.");
 }
 
+const configuredBaseURL = process.env.BETTER_AUTH_URL?.trim();
+
+function getAuthBaseURL(): string {
+  if (!configuredBaseURL) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("Set BETTER_AUTH_URL to the public HTTPS origin in production.");
+    }
+    return "http://localhost:3000";
+  }
+
+  let parsedURL: URL;
+  try {
+    parsedURL = new URL(configuredBaseURL);
+  } catch {
+    throw new Error("BETTER_AUTH_URL must be a valid absolute URL.");
+  }
+
+  if (parsedURL.protocol !== "http:" && parsedURL.protocol !== "https:") {
+    throw new Error("BETTER_AUTH_URL must use HTTP or HTTPS.");
+  }
+
+  return parsedURL.origin;
+}
+
 export const authOptions = {
   database: getPool(),
   secret,
-  baseURL: process.env.BETTER_AUTH_URL ?? "http://localhost:3000",
+  baseURL: getAuthBaseURL(),
   emailAndPassword: {
     enabled: true,
     requireEmailVerification: true,

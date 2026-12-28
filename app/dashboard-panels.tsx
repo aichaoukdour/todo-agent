@@ -1,0 +1,164 @@
+import type { FormEvent, RefObject } from "react";
+import {
+  formatDate,
+  formatTime,
+  type ChatMessage,
+  type Confirmation,
+  type Task,
+} from "./dashboard-utils";
+
+export function TaskListPanel({
+  tasks,
+  taskTotal,
+  taskNextCursor,
+  taskListLoading,
+  agentBusy,
+  searchTerm,
+  onSearch,
+  onLoadMore,
+  onToggleTask,
+}: {
+  tasks: Task[];
+  taskTotal: number;
+  taskNextCursor: string | null;
+  taskListLoading: boolean;
+  agentBusy: boolean;
+  searchTerm: string;
+  onSearch: (value: string) => void;
+  onLoadMore: () => void;
+  onToggleTask: (task: Task) => void;
+}) {
+  return (
+    <article className="dashboard-card task-list-card" id="all-tasks">
+      <div className="tf-section-heading">
+        <div><p className="tf-kicker">TASK DATABASE</p><h2>All tasks</h2></div>
+        <input
+          className="tf-search"
+          type="search"
+          value={searchTerm}
+          onChange={(event) => onSearch(event.target.value)}
+          placeholder="Search tasks"
+          aria-label="Search tasks"
+        />
+        <span>{tasks.length} of {taskTotal} shown</span>
+      </div>
+      <div className="tf-table-scroll">
+        <table>
+          <thead><tr><th aria-label="Complete" /><th>Task</th><th>Priority</th><th>Due date</th><th>Time</th><th>Status</th><th>Category</th></tr></thead>
+          <tbody>
+            {tasks.map((task) => (
+              <tr key={task.id} className={task.status === "Done" ? "done" : ""}>
+                <td>
+                  <input
+                    type="checkbox"
+                    checked={task.status === "Done"}
+                    disabled={agentBusy}
+                    onChange={() => onToggleTask(task)}
+                    aria-label={`Mark ${task.title} ${task.status === "Done" ? "to do" : "done"}`}
+                  />
+                </td>
+                <td className="task-title">{task.title}</td>
+                <td><span className={`pill p-${task.priority.replace(" ", "")}`}>{task.priority}</span></td>
+                <td>{formatDate(task.due)}</td>
+                <td>{task.time ? formatTime(task.time) : "-"}</td>
+                <td><span className={`pill s-${task.status.replace(" ", "")}`}>{task.status}</span></td>
+                <td>{task.tag || "-"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!tasks.length && (
+          <div className="empty">
+            {taskTotal ? "No tasks match this search or list." : "No tasks yet. Add one with the assistant."}
+          </div>
+        )}
+      </div>
+      {taskNextCursor && (
+        <button className="tf-export" type="button" onClick={onLoadMore} disabled={taskListLoading}>
+          {taskListLoading ? "Loading…" : "Load more tasks"}
+        </button>
+      )}
+    </article>
+  );
+}
+
+export function AssistantPanel({
+  messages,
+  agentBusy,
+  draft,
+  chatLogRef,
+  chatInputRef,
+  onDraft,
+  onSubmit,
+  onConfirmDeletion,
+  onCancelDeletion,
+}: {
+  messages: ChatMessage[];
+  agentBusy: boolean;
+  draft: string;
+  chatLogRef: RefObject<HTMLDivElement | null>;
+  chatInputRef: RefObject<HTMLTextAreaElement | null>;
+  onDraft: (value: string) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onConfirmDeletion: (confirmation: Confirmation) => void;
+  onCancelDeletion: (token: string) => void;
+}) {
+  return (
+    <section className="chat-panel tf-chat" id="chat-assistant" aria-label="AI task assistant">
+      <div className="chat-heading">
+        <div className="agent-mark">A</div>
+        <div><h2>AI assistant</h2><p>Groq + PostgreSQL</p></div>
+        <span className="online-dot" />
+      </div>
+      <div className="chat-log" ref={chatLogRef} aria-live="polite">
+        {messages.map((message, index) => (
+          <div
+            className={`chat-message ${message.role === "user" ? "from-user" : "from-assistant"}`}
+            key={`${message.role}-${index}`}
+          >
+            <p>{message.content}</p>
+            {message.confirmation && (
+              <div className="delete-confirmation">
+                <p>Delete “{message.confirmation.title}”?</p>
+                <div>
+                  <button
+                    className="confirm-button"
+                    type="button"
+                    disabled={agentBusy}
+                    onClick={() => onConfirmDeletion(message.confirmation as Confirmation)}
+                  >
+                    Confirm delete
+                  </button>
+                  <button
+                    className="cancel-button"
+                    type="button"
+                    disabled={agentBusy}
+                    onClick={() => onCancelDeletion(message.confirmation!.token)}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ))}
+        {agentBusy && <div className="typing">Working on it...</div>}
+      </div>
+      <form className="chat-form" onSubmit={onSubmit}>
+        <label className="visually-hidden" htmlFor="chat-command">Message the AI assistant</label>
+        <textarea
+          id="chat-command"
+          ref={chatInputRef}
+          value={draft}
+          onChange={(event) => onDraft(event.target.value)}
+          placeholder="Ask, add tasks with dates or times, update, or sort..."
+          rows={2}
+          maxLength={2000}
+          disabled={agentBusy}
+        />
+        <button type="submit" disabled={agentBusy || !draft.trim()}>Send</button>
+        <span>Deletes always need your confirmation.</span>
+      </form>
+    </section>
+  );
+}

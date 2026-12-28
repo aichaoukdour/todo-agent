@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { authClient } from "../lib/auth-client";
 import { DEFAULT_APPLICATION_TIME_ZONE } from "../lib/application-timezone.mjs";
+import { AuthCard, AuthField } from "./auth-ui";
 
 type AuthMode = "sign-in" | "sign-up" | "reset";
 
@@ -57,35 +58,77 @@ export function AuthPanel() {
   }
 
   const title = mode === "sign-in" ? "Welcome back" : mode === "sign-up" ? "Create your account" : "Reset your password";
+  const submitLabel =
+    mode === "sign-in" ? "Sign in" : mode === "sign-up" ? "Create account" : "Send reset link";
+
+  function switchMode(nextMode: AuthMode) {
+    setError("");
+    setNotice("");
+    setMode(nextMode);
+  }
 
   return (
-    <main className="auth-screen">
-      <section className="auth-card" aria-labelledby="auth-heading">
-        <p className="auth-kicker">TODO AGENT</p>
-        <h1 id="auth-heading">{title}</h1>
-        <p className="auth-copy">Sign in to access your private tasks and assistant.</p>
-        <form className="auth-form" onSubmit={submit}>
-          {mode === "sign-up" && (
-            <label>Name<input autoComplete="name" value={name} onChange={(event) => setName(event.target.value)} required maxLength={80} /></label>
-          )}
-          <label>Email<input type="email" autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} /></label>
-          {mode !== "reset" && (
-            <label>Password<input type="password" autoComplete={mode === "sign-up" ? "new-password" : "current-password"} value={password} onChange={(event) => setPassword(event.target.value)} required minLength={mode === "sign-up" ? 12 : 1} maxLength={128} /></label>
-          )}
-          {mode === "sign-up" && <p className="auth-hint">Use at least 12 characters.</p>}
-          {error && <p className="auth-error" role="alert">{error}</p>}
-          {notice && <p className="auth-hint" role="status">{notice}</p>}
-          <button type="submit" disabled={busy}>
-            {busy ? "Please wait..." : mode === "sign-in" ? "Sign in" : mode === "sign-up" ? "Create account" : "Send reset link"}
-          </button>
-        </form>
+    <AuthCard headingId="auth-heading" title={title}>
+      <p className="auth-copy">Sign in to access your private tasks and assistant.</p>
+      <form className="auth-form" onSubmit={submit}>
+        {mode === "sign-up" && (
+          <AuthField
+            id="auth-name"
+            label="Name"
+            autoComplete="name"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            required
+            maxLength={80}
+          />
+        )}
+        <AuthField
+          id="auth-email"
+          label="Email"
+          type="email"
+          autoComplete="email"
+          value={email}
+          onChange={(event) => setEmail(event.target.value)}
+          required
+          maxLength={254}
+        />
+        {mode !== "reset" && (
+          <AuthField
+            id="auth-password"
+            label="Password"
+            type="password"
+            autoComplete={mode === "sign-up" ? "new-password" : "current-password"}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+            required
+            minLength={mode === "sign-up" ? 12 : 1}
+            maxLength={128}
+          />
+        )}
+        {mode === "sign-up" && <p className="auth-hint">Use at least 12 characters.</p>}
+        {error && <p className="auth-error" role="alert">{error}</p>}
+        {notice && <p className="auth-hint" role="status">{notice}</p>}
+        <button type="submit" disabled={busy}>
+          {busy ? "Please wait..." : submitLabel}
+        </button>
+      </form>
+
+      {mode !== "sign-in" ? (
         <p className="auth-switch">
-          {mode === "sign-up" ? "Already have an account?" : "Need to sign in?"}{" "}
-          <button type="button" onClick={() => { setError(""); setNotice(""); setMode("sign-in"); }}>Sign in</button>
+          Already have an account?{" "}
+          <button type="button" onClick={() => switchMode("sign-in")}>Sign in</button>
         </p>
-        {mode === "sign-in" && <p className="auth-switch"><button type="button" onClick={() => { setError(""); setNotice(""); setMode("reset"); }}>Forgot password?</button></p>}
-        {mode === "sign-in" && <p className="auth-switch">New to Todo Agent? <button type="button" onClick={() => { setError(""); setNotice(""); setMode("sign-up"); }}>Create an account</button></p>}
-      </section>
-    </main>
+      ) : (
+        <>
+          <p className="auth-switch">
+            <button type="button" onClick={() => switchMode("reset")}>Forgot password?</button>
+          </p>
+          <p className="auth-switch">
+            New to Todo Agent?{" "}
+            <button type="button" onClick={() => switchMode("sign-up")}>Create an account</button>
+          </p>
+        </>
+      )}
+    </AuthCard>
   );
 }

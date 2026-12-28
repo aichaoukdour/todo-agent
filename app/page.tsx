@@ -4,59 +4,29 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { AuthPanel } from "./auth-panel";
 import { ProfileMenu } from "./profile-menu";
 import { authClient } from "../lib/auth-client";
+import { AssistantPanel, TaskListPanel } from "./dashboard-panels";
+import {
+  buildCalendarDays,
+  buildPlanner,
+  formatDate,
+  formatTime,
+  getCalendarRange,
+  getTaskColorIndex,
+  getTaskToggleCommand,
+  groupTasksByDate,
+  localDateKey,
+  sortTasksForDisplay,
+  WATER_GOAL_ML,
+  WATER_STORAGE_KEY,
+  type AgentResponse,
+  type ChatMessage,
+  type Confirmation,
+  type Task,
+  type TaskPage,
+  type TaskSort,
+  type TaskStats,
+} from "./dashboard-utils";
 import "./tasks.css";
-
-type Task = {
-  id: string;
-  title: string;
-  priority: "Urgent" | "High" | "Medium" | "Low";
-  due: string;
-  time: string;
-  status: "To do" | "In progress" | "Done";
-  tag: string;
-  notes: string;
-  createdAt: string;
-  updatedAt: string;
-  completedAt: string;
-};
-
-type Confirmation = {
-  token: string;
-  taskId: string;
-  title: string;
-};
-
-type ChatMessage = {
-  role: "user" | "assistant";
-  content: string;
-  confirmation?: Confirmation;
-};
-
-type AgentResponse = {
-  message: string;
-  error?: string;
-  confirmation?: Confirmation;
-  taskSort?: TaskSort;
-};
-
-type TaskSort = {
-  by: "title" | "priority" | "due" | "status";
-  direction: "ascending" | "descending";
-};
-
-type TaskStats = {
-  totalTasks: number;
-  openTasks: number;
-  dueTodayCount: number;
-  datedTaskCount: number;
-  categories: { tag: string; count: number }[];
-};
-
-type TaskPage = {
-  tasks: Task[];
-  nextCursor: string | null;
-  total: number;
-};
 
 const initialMessages: ChatMessage[] = [
   {
@@ -65,40 +35,6 @@ const initialMessages: ChatMessage[] = [
       "I can add, update, sort, and find tasks. I will ask you to confirm before deleting anything.",
   },
 ];
-
-const WATER_GOAL_ML = 4000;
-const WATER_STORAGE_KEY = "todo-agent-water-intake";
-
-const localDateKey = (date: Date) => {
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
-};
-
-function getCalendarRange(month: Date) {
-  const firstOfMonth = new Date(month.getFullYear(), month.getMonth(), 1);
-  const start = new Date(firstOfMonth);
-  start.setDate(1 - ((firstOfMonth.getDay() + 6) % 7));
-  const end = new Date(start);
-  end.setDate(start.getDate() + 41);
-  return { startDate: localDateKey(start), endDate: localDateKey(end) };
-}
-
-const formatDate = (date: string) =>
-  date
-    ? new Date(`${date}T00:00`).toLocaleDateString("en-US", {
-        weekday: "short",
-        month: "short",
-        day: "numeric",
-      })
-    : "-";
-
-const formatTime = (time: string) => {
-  if (!time) return "";
-  const [hours, minutes] = time.split(":").map(Number);
-  const period = hours >= 12 ? "PM" : "AM";
-  return `${hours % 12 || 12}:${String(minutes).padStart(2, "0")} ${period}`;
-};
 
 export default function Page() {
   const { data: session, isPending: sessionPending } = authClient.useSession();
@@ -461,64 +397,23 @@ export default function Page() {
   const waterTotal = waterEntries.reduce((sum, amount) => sum + amount, 0);
   const waterPercent = Math.min(100, Math.round((waterTotal / WATER_GOAL_ML) * 100));
   const waterRemaining = Math.max(0, WATER_GOAL_ML - waterTotal);
-  const taskColorIndex = (taskId: string) => {
-    let hash = 0;
-    for (const character of taskId) {
-      hash = (hash * 31 + character.charCodeAt(0)) % 7;
-    }
-    return hash;
-  };
   const categories = taskStats?.categories ?? [];
-  const calendarTasksByDate = new Map<string, Task[]>();
-  for (const task of calendarTasks) {
-    if (!task.due) continue;
-    const dayTasks = calendarTasksByDate.get(task.due) ?? [];
-    dayTasks.push(task);
-    calendarTasksByDate.set(task.due, dayTasks);
-  }
-
-  const monthStart = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth(), 1);
-  const calendarStart = new Date(monthStart);
-  calendarStart.setDate(1 - ((monthStart.getDay() + 6) % 7));
-  const calendarDays = Array.from({ length: 42 }, (_, index) => {
-    const date = new Date(calendarStart);
-    date.setDate(calendarStart.getDate() + index);
-    const key = localDateKey(date);
-    return {
-      date,
-      key,
-      inMonth: date.getMonth() === calendarMonth.getMonth(),
-      isToday: key === today,
-      taskCount: (calendarTasksByDate.get(key) ?? []).filter(
-        (task) => task.status !== "Done"
-      ).length,
-    };
-  });
-  const selectedDayTasks = (calendarTasksByDate.get(selectedCalendarDay) ?? [])
-    .sort((left, right) =>
-      (left.time || "99:99").localeCompare(right.time || "99:99") ||
-      left.priority.localeCompare(right.priority)
-    );
+  const calendarTasksByDate = groupTasksByDate(calendarTasks);
+  const calendarDays = buildCalendarDays(
+    calendarMonth,
+    calendarTasksByDate,
+    today,
+    selectedCalendarDay
+  );
+  const selectedDayTasks = sortTasksForDisplay(
+    calendarTasksByDate.get(selectedCalendarDay) ?? []
+  );
   const selectedDate = new Date(`${selectedCalendarDay}T00:00:00`);
-  const mondayOffset = (selectedDate.getDay() + 6) % 7;
-  const plannerStart = new Date(selectedDate);
-  if (calendarView === "Weekly") plannerStart.setDate(selectedDate.getDate() - mondayOffset);
-  if (calendarView === "Monthly") plannerStart.setDate(1 - ((new Date(selectedDate.getFullYear(), selectedDate.getMonth(), 1).getDay() + 6) % 7));
-  const plannerLength = calendarView === "Daily" ? 1 : calendarView === "Weekly" ? 7 : 42;
-  const plannerDays = Array.from({ length: plannerLength }, (_, index) => {
-    const date = new Date(plannerStart);
-    date.setDate(plannerStart.getDate() + index);
-    const key = localDateKey(date);
-    return {
-      date,
-      key,
-      inMonth: date.getMonth() === selectedDate.getMonth(),
-      tasks: [...(calendarTasksByDate.get(key) ?? [])].sort((a, b) =>
-        (a.time || "99:99").localeCompare(b.time || "99:99") ||
-        a.priority.localeCompare(b.priority)
-      ),
-    };
-  });
+  const plannerDays = buildPlanner(
+    calendarView,
+    selectedCalendarDay,
+    calendarTasksByDate
+  );
   const plannerTitle = calendarView === "Daily"
     ? selectedDate.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })
     : calendarView === "Weekly"
@@ -623,7 +518,7 @@ export default function Page() {
                     <section className="tf-side-list dashboard-card">
                       <div className="tf-side-title"><h2>{selectedCalendarDay === today ? "Today’s tasks" : formatDate(selectedCalendarDay)}</h2><span>{selectedDayTasks.length}</span></div>
                       {selectedDayTasks.length ? selectedDayTasks.slice(0, 6).map((task) => (
-                        <button className={`tf-side-task ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" onClick={() => void sendCommand(`Set task ${task.id} to ${task.status === "Done" ? "To do" : "Done"}.`)}>
+                        <button className={`tf-side-task ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" onClick={() => void sendCommand(getTaskToggleCommand(task))}>
                           <i className={`tf-task-dot ${task.priority.toLowerCase()}`} /><span>{task.title}</span>{task.time && <small>{formatTime(task.time)}</small>}<b>{task.status === "Done" ? "✓" : "○"}</b>
                         </button>
                       )) : <p className="tf-muted-note">No tasks due on this date.</p>}
@@ -648,31 +543,46 @@ export default function Page() {
                           <button className="tf-day-heading" type="button" onClick={() => setSelectedCalendarDay(day.key)}><span>{day.date.toLocaleDateString("en-US", { weekday: "short" })}</span><strong>{day.date.getDate()}</strong></button>
                           <div className="tf-day-events">
                             {day.tasks.length ? day.tasks.map((task) => (
-                              <button type="button" key={task.id} className={`tf-event-card event-${taskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} onClick={() => void sendCommand(`Set task ${task.id} to ${task.status === "Done" ? "To do" : "Done"}.`)} title={`${task.title} · ${task.priority} · ${task.status}`}>
+                              <button type="button" key={task.id} className={`tf-event-card event-${getTaskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} onClick={() => void sendCommand(getTaskToggleCommand(task))} title={`${task.title} · ${task.priority} · ${task.status}`}>
                                 <strong>{task.title}</strong><span>{task.time ? `${formatTime(task.time)} · ` : ""}{task.priority} · {task.status}</span>
                               </button>
                             )) : <span className="tf-no-events">No tasks</span>}
                           </div>
                         </div>
                       ))}
-                      {calendarView === "Monthly" && <><div className="tf-month-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day}>{day}</span>)}</div>{plannerDays.map((day) => <div key={day.key} className={`tf-month-day ${day.inMonth ? "" : "outside"} ${day.key === today ? "is-today" : ""} ${day.key === selectedCalendarDay ? "is-selected" : ""}`} onClick={() => setSelectedCalendarDay(day.key)}><button type="button" onClick={() => setSelectedCalendarDay(day.key)}>{day.date.getDate()}</button>{day.tasks.map((task) => <button className={`tf-month-event event-${taskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" title={`${task.title}${task.time ? ` · ${formatTime(task.time)}` : ""}`} onClick={() => void sendCommand(`Set task ${task.id} to ${task.status === "Done" ? "To do" : "Done"}.`)}><strong>{task.title}</strong><span>{task.time ? `${formatTime(task.time)} · ` : ""}{task.priority} · {task.status}</span></button>)}</div>)}</>}
+                      {calendarView === "Monthly" && <><div className="tf-month-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day}>{day}</span>)}</div>{plannerDays.map((day) => <div key={day.key} className={`tf-month-day ${day.inMonth ? "" : "outside"} ${day.key === today ? "is-today" : ""} ${day.key === selectedCalendarDay ? "is-selected" : ""}`} onClick={() => setSelectedCalendarDay(day.key)}><button type="button" onClick={() => setSelectedCalendarDay(day.key)}>{day.date.getDate()}</button>{day.tasks.map((task) => <button className={`tf-month-event event-${getTaskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" title={`${task.title}${task.time ? ` · ${formatTime(task.time)}` : ""}`} onClick={() => void sendCommand(getTaskToggleCommand(task))}><strong>{task.title}</strong><span>{task.time ? `${formatTime(task.time)} · ` : ""}{task.priority} · {task.status}</span></button>)}</div>)}</>}
                     </div>
                     {taskStats?.datedTaskCount === 0 && <div className="tf-empty-calendar">No due dates yet. Add a due date to place a task on this calendar.</div>}
                   </section>
                 </div>
 
                 <section className={`tf-bottom-grid tf-work-grid ${showTasksPanel !== showAssistantPanel ? "single-panel" : ""}`} hidden={!showTasksPanel && !showAssistantPanel}>
-                  <article className="dashboard-card task-list-card" id="all-tasks" hidden={!showTasksPanel}>
-                    <div className="tf-section-heading"><div><p className="tf-kicker">TASK DATABASE</p><h2>All tasks</h2></div><input className="tf-search" type="search" value={searchTerm} onChange={(event) => setSearchTerm(event.target.value)} placeholder="Search tasks" aria-label="Search tasks" /><span>{tasks.length} of {taskTotal} shown</span></div>
-                    <div className="tf-table-scroll"><table><thead><tr><th aria-label="Complete" /><th>Task</th><th>Priority</th><th>Due date</th><th>Time</th><th>Status</th><th>Category</th></tr></thead><tbody>{tasks.map((task) => <tr key={task.id} className={task.status === "Done" ? "done" : ""}><td><input type="checkbox" checked={task.status === "Done"} disabled={agentBusy} onChange={() => void sendCommand(`Set task ${task.id} to ${task.status === "Done" ? "To do" : "Done"}.`)} aria-label={`Mark ${task.title} ${task.status === "Done" ? "to do" : "done"}`} /></td><td className="task-title">{task.title}</td><td><span className={`pill p-${task.priority.replace(" ", "")}`}>{task.priority}</span></td><td>{formatDate(task.due)}</td><td>{task.time ? formatTime(task.time) : "-"}</td><td><span className={`pill s-${task.status.replace(" ", "")}`}>{task.status}</span></td><td>{task.tag || "-"}</td></tr>)}</tbody></table>{!tasks.length && <div className="empty">{taskTotal ? "No tasks match this search or list." : "No tasks yet. Add one with the assistant."}</div>}</div>
-                    {taskNextCursor && <button className="tf-export" type="button" onClick={() => void loadTasks(true)} disabled={taskListLoading}>{taskListLoading ? "Loading…" : "Load more tasks"}</button>}
-                  </article>
-
-                  <section className="chat-panel tf-chat" id="chat-assistant" aria-label="AI task assistant" hidden={!showAssistantPanel}>
-                    <div className="chat-heading"><div className="agent-mark">A</div><div><h2>AI assistant</h2><p>Groq + PostgreSQL</p></div><span className="online-dot" /></div>
-                    <div className="chat-log" ref={chatLogRef} aria-live="polite">{messages.map((message, index) => <div className={`chat-message ${message.role === "user" ? "from-user" : "from-assistant"}`} key={`${message.role}-${index}`}><p>{message.content}</p>{message.confirmation && <div className="delete-confirmation"><p>Delete “{message.confirmation.title}”?</p><div><button className="confirm-button" type="button" disabled={agentBusy} onClick={() => void confirmDeletion(message.confirmation as Confirmation)}>Confirm delete</button><button className="cancel-button" type="button" disabled={agentBusy} onClick={() => cancelDeletion(message.confirmation!.token)}>Cancel</button></div></div>}</div>)}{agentBusy && <div className="typing">Working on it...</div>}</div>
-                    <form className="chat-form" onSubmit={submitChat}><label className="visually-hidden" htmlFor="chat-command">Message the AI assistant</label><textarea id="chat-command" ref={chatInputRef} value={draft} onChange={(event) => setDraft(event.target.value)} placeholder="Ask, add tasks with dates or times, update, or sort..." rows={2} maxLength={2000} disabled={agentBusy} /><button type="submit" disabled={agentBusy || !draft.trim()}>Send</button><span>Deletes always need your confirmation.</span></form>
-                  </section>
+                  {showTasksPanel && (
+                    <TaskListPanel
+                      tasks={tasks}
+                      taskTotal={taskTotal}
+                      taskNextCursor={taskNextCursor}
+                      taskListLoading={taskListLoading}
+                      agentBusy={agentBusy}
+                      searchTerm={searchTerm}
+                      onSearch={setSearchTerm}
+                      onLoadMore={() => void loadTasks(true)}
+                      onToggleTask={(task) => void sendCommand(getTaskToggleCommand(task))}
+                    />
+                  )}
+                  {showAssistantPanel && (
+                    <AssistantPanel
+                      messages={messages}
+                      agentBusy={agentBusy}
+                      draft={draft}
+                      chatLogRef={chatLogRef}
+                      chatInputRef={chatInputRef}
+                      onDraft={setDraft}
+                      onSubmit={submitChat}
+                      onConfirmDeletion={(confirmation) => void confirmDeletion(confirmation)}
+                      onCancelDeletion={cancelDeletion}
+                    />
+                  )}
                 </section>
               </>
             )}
