@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { runAgent } from "../../../lib/agent";
+import { getAgentErrorMessage } from "../../../lib/agent-error-messages.mjs";
 import { consumeAgentRequest } from "../../../lib/agent-rate-limit";
 import {
   AgentConversationNotFoundError,
@@ -11,12 +12,22 @@ import {
   startAgentTurn,
 } from "../../../lib/agent-conversations";
 import { agentRequestBodySchema } from "../../../lib/agent-request.mjs";
+import {
+  type CompletedTaskMutation,
+} from "../../../lib/agent-partial-completion.mjs";
+import {
+  getAgentFailureOutcome,
+  persistAgentFailure,
+} from "../../../lib/agent-failure-response.mjs";
+import { logAgentFailure } from "../../../lib/agent-failure-observability.mjs";
 import { cancelDelete, confirmDelete } from "../../../lib/tools";
 import { getSessionUser } from "../../../lib/session";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
+  let turnId: string | undefined;
+  let failureLogged = false;
   try {
     const user = await getSessionUser();
     if (!user) {
@@ -59,8 +70,18 @@ export async function POST(request: Request) {
 
     const rateLimit = await consumeAgentRequest(user.id);
     if (!rateLimit.allowed) {
+      console.warn(
+        JSON.stringify({
+          event: "agent.application_rate_limit",
+          classification: "application_rate_limit",
+          turnId: null,
+        })
+      );
       return NextResponse.json(
-        { error: "Too many assistant requests. Please try again later." },
+        {
+          error: getAgentErrorMessage(429, "AGENT_RATE_LIMITED"),
+          code: "AGENT_RATE_LIMITED",
+        },
         {
           status: 429,
           headers: { "Retry-After": String(rateLimit.retryAfterSeconds) },
@@ -68,7 +89,7 @@ export async function POST(request: Request) {
       );
     }
 
-    let turnId: string | undefined;
+    const completedTaskMutations: CompletedTaskMutation[] = [];
     try {
       const turn = await startAgentTurn(
         user.id,
@@ -111,7 +132,8 @@ export async function POST(request: Request) {
         currentTurnId,
         history,
         (event) =>
-          appendAgentEvent(user.id, body.conversationId, currentTurnId, event)
+          appendAgentEvent(user.id, body.conversationId, currentTurnId, event),
+        (mutation) => completedTaskMutations.push(mutation)
       );
       await finishAgentTurn(
         user.id,
@@ -121,15 +143,33 @@ export async function POST(request: Request) {
       );
       return NextResponse.json(result);
     } catch (error) {
-      if (turnId) {
-        await failAgentTurn(
-          user.id,
-          body.conversationId,
-          turnId,
-          "I could not complete that request. Please try again."
+      logAgentFailure(error, turnId);
+      failureLogged = true;
+      const outcome = getAgentFailureOutcome(error, completedTaskMutations);
+      try {
+        await persistAgentFailure(outcome, turnId, (failedTurnId, message) =>
+          failAgentTurn(
+            user.id,
+            body.conversationId,
+            failedTurnId,
+            message
+          )
         );
+      } catch (persistenceError) {
+        logAgentFailure(persistenceError, turnId);
+        throw persistenceError;
       }
-      throw error;
+      if (
+        error instanceof ZodError ||
+        error instanceof SyntaxError ||
+        error instanceof AgentConversationNotFoundError
+      ) {
+        throw error;
+      }
+      return NextResponse.json(outcome.body, {
+        status: outcome.status,
+        headers: outcome.headers,
+      });
     }
   } catch (error) {
     if (error instanceof ZodError) {
@@ -145,7 +185,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Conversation not found." }, { status: 404 });
     }
 
-    console.error(error);
+    if (!failureLogged) logAgentFailure(error, turnId);
     return NextResponse.json(
       { error: "Could not run the agent. Please try again." },
       { status: 500 }

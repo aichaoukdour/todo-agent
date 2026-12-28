@@ -3,7 +3,7 @@
 A productivity dashboard for managing tasks with calendar views, search, and CSV export. Built with Next.js, PostgreSQL, and a Groq-powered assistant for task management.
 Tasks can be added, edited, listed, and sorted in chat, with optional due dates and scheduled times. A time without a date is scheduled for today. Deletion requires a confirmation and the confirmation expires after five minutes.
 
-Conversations are stored per account in PostgreSQL, including assistant responses and tool interactions. The browser sends only the new user message; the server replays the six most recent completed turns, so follow-ups such as “Tomorrow” retain their context without trusting client-supplied assistant messages. Older turns remain stored in the transcript. Only one turn may be active per conversation; distinct requests sent while a turn is unfinished are rejected with `409`. An unfinished turn left by a server crash continues to block the conversation; check whether its task changes took effect before starting a new conversation. Message requests carry a stable request ID, so retrying an unresolved request will not execute its tools a second time.
+Conversations are stored per account in PostgreSQL, including assistant responses and tool interactions. The browser sends only the new user message; the server replays the six most recent completed turns, so follow-ups such as “Tomorrow” retain their context without trusting client-supplied assistant messages. Older turns remain stored in the transcript. Only one turn may be active per conversation; distinct requests sent while a turn is unfinished are rejected with `409`. An unfinished turn left by a server crash continues to block the conversation; check whether its task changes took effect before starting a new conversation. If a later model request fails after task changes succeeded, the transcript reports those saved changes. Message requests carry a stable request ID, so retrying an unresolved request will not execute its tools a second time.
 
 ## Run the local database with Docker
 
@@ -50,7 +50,35 @@ If you changed `POSTGRES_USER` or `POSTGRES_DB`, use those values in the readine
 
 Authentication uses Better Auth and the same PostgreSQL database. Set `BETTER_AUTH_URL` to the app origin and `BETTER_AUTH_SECRET` to a random secret with at least 32 characters in `.env.local`. Use an HTTPS origin for production. The app supports email/password registration and sign-in; passwords must be at least 12 characters. New accounts must verify their email before signing in. Better Auth stores password hashes, users, timezones, and sessions in PostgreSQL.
 
-Email verification and password reset use Resend. Set `RESEND_API_KEY` and `RESET_EMAIL_FROM` in `.env.local`; Resend requires the sender domain to be verified. Verification and reset links expire after one hour. Password reset is available from the sign-in screen. After changing email settings, restart the app. The assistant allows 10 requests per account per minute using PostgreSQL-backed rate-limit state. Better Auth rate limiting uses in-process storage, which fits a single app instance; multiple instances need shared Better Auth rate-limit storage.
+Email verification and password reset use Resend. Set `RESEND_API_KEY` and `RESET_EMAIL_FROM` in `.env.local`; Resend requires the sender domain to be verified. Verification and reset links expire after one hour. Password reset is available from the sign-in screen. After changing email settings, restart the app. The assistant allows 10 requests per account per minute using PostgreSQL-backed rate-limit state. Groq provider rate limits also return HTTP 429: daily quota exhaustion is reported separately from temporary throttling, and a valid numeric `Retry-After` value is forwarded when Groq provides one. Agent failure logs record the turn ID, provider status, and safe error classification without logging request content or provider error details. Better Auth rate limiting uses in-process storage, which fits a single app instance; multiple instances need shared Better Auth rate-limit storage.
+
+### Simulate Groq failures in development
+
+Set `GROQ_DEV_SIMULATION` in `.env.local` and restart `npm run dev`:
+
+| Value | Simulated result |
+| --- | --- |
+| `off` | Normal Groq requests (default) |
+| `daily_quota` | HTTP 429, daily quota exhausted |
+| `temporary_rate_limit` | HTTP 429, temporary throttling and `Retry-After: 30` |
+| `provider_error` | Unexpected provider error, returned as HTTP 500 |
+
+The simulation is honored only when `NODE_ENV` is exactly `development`; it is ignored in production. It throws a Groq SDK error after authentication, application rate limiting, request validation, and turn creation, but before constructing or calling the Groq client. No provider request is sent. The normal request ID, turn persistence, and failed-turn handling remain in effect. Use a dedicated conversation: each simulated request writes a failed turn to the local PostgreSQL database. Set the value back to `off` and restart the dev server to disable simulations.
+
+To inspect a simulated turn, query by the conversation ID and request ID shown in the browser request payload:
+
+```sql
+SELECT turn.id::text AS turn_id, turn.request_id::text AS request_id,
+       turn.status, message.role, message.content, message.created_at
+FROM agent_conversation_turns AS turn
+JOIN agent_conversations AS conversation
+  ON conversation.id = turn.conversation_id
+JOIN agent_conversation_messages AS message
+  ON message.turn_id = turn.id
+WHERE conversation.id = '<conversation-id>'
+  AND turn.request_id = '<request-id>'
+ORDER BY message.id;
+```
 
 ## Import existing tasks
 

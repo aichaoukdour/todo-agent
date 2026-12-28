@@ -5,6 +5,11 @@ import { runTaskTool, taskTools } from "./tools";
 import type { DeleteConfirmation } from "./tasks";
 import type { PersistedAgentEvent } from "./agent-conversations";
 import {
+  persistAgentToolResult,
+  type CompletedTaskMutation,
+} from "./agent-partial-completion.mjs";
+import { getGroqDevelopmentSimulationError } from "./groq-dev-simulation.mjs";
+import {
   getDateInTimeZone,
   getCurrentDateInTimeZone,
 } from "./application-timezone.mjs";
@@ -41,7 +46,8 @@ export async function runAgent(
   conversationId: string,
   turnId: string,
   history: AgentMessage[],
-  persistEvent: (event: PersistedAgentEvent) => Promise<void>
+  persistEvent: (event: PersistedAgentEvent) => Promise<void>,
+  onTaskMutation?: (mutation: CompletedTaskMutation) => void
 ): Promise<AgentResult> {
   let taskSort: AgentResult["taskSort"];
   const today = getCurrentDateInTimeZone(timeZone);
@@ -57,6 +63,12 @@ export async function runAgent(
     },
     ...history,
   ];
+
+  const simulatedError = getGroqDevelopmentSimulationError(
+    process.env.GROQ_DEV_SIMULATION,
+    process.env.NODE_ENV
+  );
+  if (simulatedError) throw simulatedError;
 
   const client = getGroqClient();
 
@@ -116,13 +128,14 @@ export async function runAgent(
         };
       }
 
-      const toolMessage = {
-        role: "tool",
-        tool_call_id: toolCall.id,
-        content: JSON.stringify(result.result),
-      } satisfies Extract<ChatCompletionMessageParam, { role: "tool" }>;
+      const toolMessage = await persistAgentToolResult(
+        toolCall.id,
+        toolCall.function.name,
+        result.result,
+        persistEvent,
+        onTaskMutation
+      ) satisfies Extract<ChatCompletionMessageParam, { role: "tool" }>;
       messages.push(toolMessage);
-      await persistEvent(toolMessage);
 
       if (result.confirmation) {
         const message = `Please confirm deleting "${result.confirmation.title}".`;

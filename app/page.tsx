@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { AuthPanel } from "./auth-panel";
 import { ProfileMenu } from "./profile-menu";
+import { getAgentErrorMessage } from "../lib/agent-error-messages.mjs";
+import { getStoredAgentFailureState } from "../lib/agent-partial-completion.mjs";
 import { authClient } from "../lib/auth-client";
 import { AssistantPanel, TaskListPanel } from "./dashboard-panels";
 import {
@@ -321,6 +323,7 @@ export default function Page() {
     setAgentBusy(true);
     setError("");
     let conversationId = selectedConversationId;
+    let requestId: string | undefined;
     let responseStatus: number | null = null;
 
     try {
@@ -338,7 +341,7 @@ export default function Page() {
           message.requestId &&
           message.turnStatus !== "completed"
       );
-      const requestId =
+      requestId =
         pendingRequest?.conversationId === conversationId &&
         pendingRequest.content === content
           ? pendingRequest.requestId
@@ -366,13 +369,16 @@ export default function Page() {
       });
       const result = (await response.json()) as AgentResponse & {
         requestStatus?: "in_progress" | "completed" | "failed";
+        code?: string;
       };
       responseStatus = response.status;
       if (!response.ok) {
         if (result.requestStatus === "completed") {
           pendingAgentRequestRef.current = null;
         }
-        throw new Error(result.error ?? "The agent request failed");
+        throw new Error(
+          getAgentErrorMessage(response.status, result.code, result.error)
+        );
       }
 
       pendingAgentRequestRef.current = null;
@@ -386,10 +392,9 @@ export default function Page() {
       const storedMessages = conversationId
         ? await loadConversation(conversationId)
         : null;
-      const requestWasStored =
-        storedMessages?.at(-2)?.role === "user" &&
-        storedMessages.at(-2)?.content === content &&
-        storedMessages.at(-1)?.role === "assistant";
+      const { requestWasStored, hasPartialCompletion } =
+        getStoredAgentFailureState(storedMessages, requestId, content);
+      if (hasPartialCompletion) await refreshDashboard();
       if (!requestWasStored || responseStatus === 409) {
         setMessages((current) => [
           ...current,
