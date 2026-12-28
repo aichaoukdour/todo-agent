@@ -176,6 +176,57 @@ const checks = {
     constraints: [],
     indexes: {},
   },
+  "009_agent_conversations.sql": {
+    columns: {
+      agent_conversations: {
+        id: column("uuid"),
+        owner_id: column("text"),
+        title: column("text", { default: "'New conversation'::text" }),
+        created_at: column("timestamp with time zone", { default: "now()" }),
+        updated_at: column("timestamp with time zone", { default: "now()" }),
+      },
+      agent_conversation_turns: {
+        id: column("bigint", { identity: "ALWAYS" }),
+        conversation_id: column("uuid"),
+        status: column("text"),
+        started_at: column("timestamp with time zone", { default: "now()" }),
+        completed_at: column("timestamp with time zone", { nullable: true }),
+      },
+      agent_conversation_messages: {
+        id: column("bigint", { identity: "ALWAYS" }),
+        turn_id: column("bigint"),
+        role: column("text"),
+        content: column("text", { nullable: true }),
+        tool_calls: column("jsonb", { nullable: true }),
+        tool_call_id: column("text", { nullable: true }),
+        created_at: column("timestamp with time zone", { default: "now()" }),
+      },
+      task_delete_confirmations: {
+        conversation_id: column("uuid", { nullable: true }),
+        turn_id: column("bigint", { nullable: true }),
+      },
+    },
+    constraints: [
+      ["agent_conversations", "agent_conversations_pkey", "PRIMARY KEY (id)"],
+      ["agent_conversations", "agent_conversations_owner_id_fkey", 'FOREIGN KEY (owner_id) REFERENCES "user"(id) ON DELETE CASCADE'],
+      ["agent_conversation_turns", "agent_conversation_turns_pkey", "PRIMARY KEY (id)"],
+      ["agent_conversation_turns", "agent_conversation_turns_conversation_id_fkey", "FOREIGN KEY (conversation_id) REFERENCES agent_conversations(id) ON DELETE CASCADE"],
+      ["agent_conversation_turns", "agent_conversation_turns_status_check", "CHECK (status = ANY (ARRAY['in_progress'::text, 'completed'::text, 'failed'::text]))"],
+      ["agent_conversation_messages", "agent_conversation_messages_pkey", "PRIMARY KEY (id)"],
+      ["agent_conversation_messages", "agent_conversation_messages_turn_id_fkey", "FOREIGN KEY (turn_id) REFERENCES agent_conversation_turns(id) ON DELETE CASCADE"],
+      ["agent_conversation_messages", "agent_conversation_messages_role_check", "CHECK (role = ANY (ARRAY['user'::text, 'assistant'::text, 'tool'::text]))"],
+      ["agent_conversation_messages", "agent_conversation_messages_tool_call_check", "CHECK (role = 'tool'::text AND tool_call_id IS NOT NULL AND content IS NOT NULL OR role <> 'tool'::text AND tool_call_id IS NULL)"],
+      ["agent_conversation_messages", "agent_conversation_messages_user_content_check", "CHECK (role <> 'user'::text OR content IS NOT NULL AND tool_calls IS NULL)"],
+      ["task_delete_confirmations", "task_delete_confirmations_conversation_id_fkey", "FOREIGN KEY (conversation_id) REFERENCES agent_conversations(id) ON DELETE CASCADE"],
+      ["task_delete_confirmations", "task_delete_confirmations_turn_id_fkey", "FOREIGN KEY (turn_id) REFERENCES agent_conversation_turns(id) ON DELETE CASCADE"],
+    ],
+    indexes: {
+      agent_conversations_owner_updated_idx: index("agent_conversations", ["owner_id", "updated_at"]),
+      agent_conversation_turns_conversation_idx: index("agent_conversation_turns", ["conversation_id", "id"]),
+      agent_conversation_messages_turn_idx: index("agent_conversation_messages", ["turn_id", "id"]),
+      task_delete_confirmations_conversation_idx: index("task_delete_confirmations", ["owner_id", "conversation_id", "expires_at"]),
+    },
+  },
 };
 
 function normalizeSql(value) {
@@ -185,6 +236,30 @@ function normalizeSql(value) {
     .replace(/\s+/g, " ")
     .replace(/\s*([(),])\s*/g, "$1")
     .trim();
+}
+
+function expectedSchemaThrough(filename) {
+  const expected = { columns: {}, constraints: new Map(), indexes: {} };
+  for (const [migration, specification] of Object.entries(checks)) {
+    if (migration > filename) break;
+
+    for (const [table, columns] of Object.entries(specification.columns)) {
+      expected.columns[table] = {
+        ...expected.columns[table],
+        ...columns,
+      };
+    }
+    for (const [table, name, definition] of specification.constraints) {
+      expected.constraints.set(`${table}.${name}`, [table, name, definition]);
+    }
+    Object.assign(expected.indexes, specification.indexes);
+  }
+
+  return {
+    columns: expected.columns,
+    constraints: [...expected.constraints.values()],
+    indexes: expected.indexes,
+  };
 }
 
 async function loadSchemaSnapshot(client) {
@@ -287,11 +362,11 @@ function findMissingIndexes(expectedIndexes, actualIndexes) {
 }
 
 export async function inspectMigration(client, filename) {
-  const expected = checks[filename];
-  if (!expected) {
+  if (!checks[filename]) {
     throw new Error(`No schema baseline checks are defined for migration ${filename}.`);
   }
 
+  const expected = expectedSchemaThrough(filename);
   const actual = await loadSchemaSnapshot(client);
   const missing = [
     ...findMissingColumns(expected.columns, actual.columns),

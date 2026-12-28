@@ -1,28 +1,20 @@
 import { NextResponse } from "next/server";
-import { ZodError, z } from "zod";
+import { ZodError } from "zod";
 import { runAgent } from "../../../lib/agent";
 import { consumeAgentRequest } from "../../../lib/agent-rate-limit";
-import { confirmDelete } from "../../../lib/tools";
+import {
+  AgentConversationNotFoundError,
+  appendAgentEvent,
+  failAgentTurn,
+  finishAgentTurn,
+  getRecentAgentHistory,
+  startAgentTurn,
+} from "../../../lib/agent-conversations";
+import { agentRequestBodySchema } from "../../../lib/agent-request.mjs";
+import { cancelDelete, confirmDelete } from "../../../lib/tools";
 import { getSessionUser } from "../../../lib/session";
 
 export const dynamic = "force-dynamic";
-
-const RequestBody = z
-  .object({
-    messages: z
-      .array(
-        z
-          .object({
-            role: z.enum(["user", "assistant"]),
-            content: z.string().trim().min(1).max(2000),
-          })
-          .strict()
-      )
-      .max(12)
-      .default([]),
-    confirmationToken: z.string().uuid().optional(),
-  })
-  .strict();
 
 export async function POST(request: Request) {
   try {
@@ -31,10 +23,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Sign in to use the task assistant." }, { status: 401 });
     }
 
-    const body = RequestBody.parse(await request.json());
+    const body = agentRequestBodySchema.parse(await request.json());
 
-    if (body.confirmationToken) {
-      const deleted = await confirmDelete(user.id, body.confirmationToken);
+    if (body.action === "confirm_delete") {
+      const deleted = await confirmDelete(
+        user.id,
+        body.conversationId,
+        body.confirmationToken
+      );
       if (!deleted) {
         return NextResponse.json(
           { error: "This delete confirmation expired or is no longer valid." },
@@ -46,11 +42,19 @@ export async function POST(request: Request) {
       });
     }
 
-    if (body.messages.length === 0 || body.messages.at(-1)?.role !== "user") {
-      return NextResponse.json(
-        { error: "A user message is required." },
-        { status: 400 }
+    if (body.action === "cancel_delete") {
+      const canceled = await cancelDelete(
+        user.id,
+        body.conversationId,
+        body.confirmationToken
       );
+      if (!canceled) {
+        return NextResponse.json(
+          { error: "This delete confirmation expired or is no longer valid." },
+          { status: 410 }
+        );
+      }
+      return NextResponse.json({ message: "Okay, I will keep the task." });
     }
 
     const rateLimit = await consumeAgentRequest(user.id);
@@ -64,8 +68,46 @@ export async function POST(request: Request) {
       );
     }
 
-    const result = await runAgent(user.id, user.timezone, body.messages);
-    return NextResponse.json(result);
+    let turnId: string | undefined;
+    try {
+      const currentTurnId = await startAgentTurn(
+        user.id,
+        body.conversationId,
+        body.content
+      );
+      turnId = currentTurnId;
+      const history = await getRecentAgentHistory(
+        user.id,
+        body.conversationId,
+        currentTurnId
+      );
+      const result = await runAgent(
+        user.id,
+        user.timezone,
+        body.conversationId,
+        currentTurnId,
+        history,
+        (event) =>
+          appendAgentEvent(user.id, body.conversationId, currentTurnId, event)
+      );
+      await finishAgentTurn(
+        user.id,
+        body.conversationId,
+        currentTurnId,
+        "completed"
+      );
+      return NextResponse.json(result);
+    } catch (error) {
+      if (turnId) {
+        await failAgentTurn(
+          user.id,
+          body.conversationId,
+          turnId,
+          "I could not complete that request. Please try again."
+        );
+      }
+      throw error;
+    }
   } catch (error) {
     if (error instanceof ZodError) {
       return NextResponse.json(
@@ -75,6 +117,9 @@ export async function POST(request: Request) {
     }
     if (error instanceof SyntaxError) {
       return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
+    }
+    if (error instanceof AgentConversationNotFoundError) {
+      return NextResponse.json({ error: "Conversation not found." }, { status: 404 });
     }
 
     console.error(error);

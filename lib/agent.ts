@@ -3,12 +3,16 @@ import type { ChatCompletionMessageParam } from "groq-sdk/resources/chat/complet
 import { getGroqClient, getModel } from "./llm";
 import { runTaskTool, taskTools } from "./tools";
 import type { DeleteConfirmation } from "./tasks";
+import type { PersistedAgentEvent } from "./agent-conversations";
 import {
   getDateInTimeZone,
   getCurrentDateInTimeZone,
 } from "./application-timezone.mjs";
 
-export type AgentMessage = { role: "user" | "assistant"; content: string };
+export type AgentMessage = Extract<
+  ChatCompletionMessageParam,
+  { role: "user" | "assistant" | "tool" }
+>;
 
 export type AgentResult = {
   message: string;
@@ -34,7 +38,10 @@ Keep replies brief and clear. Do not invent tasks or task data.`;
 export async function runAgent(
   ownerId: string,
   timeZone: string,
-  messagesFromUser: AgentMessage[]
+  conversationId: string,
+  turnId: string,
+  history: AgentMessage[],
+  persistEvent: (event: PersistedAgentEvent) => Promise<void>
 ): Promise<AgentResult> {
   let taskSort: AgentResult["taskSort"];
   const today = getCurrentDateInTimeZone(timeZone);
@@ -48,10 +55,7 @@ export async function runAgent(
         timeZone
       ),
     },
-    ...messagesFromUser.map((message) => ({
-      role: message.role,
-      content: message.content,
-    })),
+    ...history,
   ];
 
   const client = getGroqClient();
@@ -72,17 +76,22 @@ export async function runAgent(
 
     const toolCalls = assistant.tool_calls ?? [];
     if (!toolCalls.length) {
+      const message =
+        assistant.content?.trim() || "I could not form a response.";
+      await persistEvent({ role: "assistant", content: message });
       return {
-        message: assistant.content?.trim() || "I could not form a response.",
+        message,
         ...(taskSort ? { taskSort } : {}),
       };
     }
 
-    messages.push({
+    const assistantMessage = {
       role: "assistant",
       content: assistant.content,
       tool_calls: toolCalls,
-    });
+    } satisfies Extract<ChatCompletionMessageParam, { role: "assistant" }>;
+    messages.push(assistantMessage);
+    await persistEvent(assistantMessage);
 
     for (const toolCall of toolCalls) {
       let result: {
@@ -92,7 +101,13 @@ export async function runAgent(
       };
       try {
         const args = JSON.parse(toolCall.function.arguments || "{}");
-        result = await runTaskTool(ownerId, timeZone, toolCall.function.name, args);
+        result = await runTaskTool(
+          ownerId,
+          timeZone,
+          toolCall.function.name,
+          args,
+          { conversationId, turnId }
+        );
       } catch (error) {
         result = {
           result: {
@@ -101,24 +116,30 @@ export async function runAgent(
         };
       }
 
+      const toolMessage = {
+        role: "tool",
+        tool_call_id: toolCall.id,
+        content: JSON.stringify(result.result),
+      } satisfies Extract<ChatCompletionMessageParam, { role: "tool" }>;
+      messages.push(toolMessage);
+      await persistEvent(toolMessage);
+
       if (result.confirmation) {
+        const message = `Please confirm deleting "${result.confirmation.title}".`;
+        await persistEvent({ role: "assistant", content: message });
         return {
-          message: `Please confirm deleting "${result.confirmation.title}".`,
+          message,
           confirmation: result.confirmation,
         };
       }
       if (result.taskSort) taskSort = result.taskSort;
-
-      messages.push({
-        role: "tool",
-        tool_call_id: toolCall.id,
-        content: JSON.stringify(result.result),
-      });
     }
   }
 
+  const message = "I could not finish that command. Please try a simpler request.";
+  await persistEvent({ role: "assistant", content: message });
   return {
-    message: "I could not finish that command. Please try a simpler request.",
+    message,
     ...(taskSort ? { taskSort } : {}),
   };
 }

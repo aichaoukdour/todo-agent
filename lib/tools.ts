@@ -3,6 +3,7 @@ import type { ChatCompletionTool } from "groq-sdk/resources/chat/completions";
 import { z } from "zod";
 import {
   addTask,
+  cancelDelete as cancelDeleteInDatabase,
   confirmDelete as confirmDeleteInDatabase,
   getTaskById,
   getTasks,
@@ -132,7 +133,8 @@ export async function runTaskTool(
   ownerId: string,
   timeZone: string,
   name: string,
-  input: unknown
+  input: unknown,
+  conversation: { conversationId: string; turnId: string }
 ): Promise<{
   result: unknown;
   confirmation?: DeleteConfirmation;
@@ -158,7 +160,12 @@ export async function runTaskTool(
       const { id } = DeleteInput.parse(input);
       const task = await getTaskById(ownerId, id);
       if (!task) return { result: { error: "Task not found" } };
-      const confirmation = await prepareDelete(ownerId, task);
+      const confirmation = await prepareDelete(
+        ownerId,
+        task,
+        conversation.conversationId,
+        conversation.turnId
+      );
       return {
         result: {
           confirmation_required: true,
@@ -185,7 +192,16 @@ export async function runTaskTool(
 
 export async function confirmDelete(
   ownerId: string,
+  conversationId: string,
   token: string
 ): Promise<Pick<Task, "id" | "title"> | null> {
-  return confirmDeleteInDatabase(ownerId, token);
+  return confirmDeleteInDatabase(ownerId, conversationId, token);
+}
+
+export async function cancelDelete(
+  ownerId: string,
+  conversationId: string,
+  token: string
+): Promise<boolean> {
+  return cancelDeleteInDatabase(ownerId, conversationId, token);
 }

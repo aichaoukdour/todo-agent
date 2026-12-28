@@ -1,4 +1,4 @@
-export { confirmDelete, prepareDelete } from "./delete-confirmations";
+export { cancelDelete, confirmDelete, prepareDelete } from "./delete-confirmations";
 export {
   addTask,
   getCalendarTasks,

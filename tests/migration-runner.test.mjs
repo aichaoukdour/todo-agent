@@ -194,3 +194,22 @@ test("fails rather than trusting an incomplete recorded schema", async () => {
     false
   );
 });
+
+test("validates the latest applied schema instead of obsolete intermediate snapshots", async () => {
+  const client = createClient(["001_old_schema.sql", "002_current_schema.sql"]);
+  const inspected = [];
+
+  await runMigrations(
+    client,
+    [
+      migration("001_old_schema.sql", "ALTER TABLE tasks ALTER COLUMN owner_id DROP NOT NULL"),
+      migration("002_current_schema.sql", "ALTER TABLE tasks ALTER COLUMN owner_id SET NOT NULL"),
+    ],
+    async (_client, filename) => {
+      inspected.push(filename);
+      return filename === "001_old_schema.sql" ? incomplete : completed;
+    }
+  );
+
+  assert.deepEqual(inspected, ["002_current_schema.sql"]);
+});

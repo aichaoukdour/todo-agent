@@ -19,9 +19,16 @@ export type Confirmation = {
 };
 
 export type ChatMessage = {
+  id?: string;
   role: "user" | "assistant";
   content: string;
   confirmation?: Confirmation;
+};
+
+export type ConversationSummary = {
+  id: string;
+  title: string;
+  updatedAt: string;
 };
 
 export type TaskSort = {

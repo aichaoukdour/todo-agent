@@ -26,8 +26,8 @@ function createSchemaClient(ownerNullable) {
   };
 }
 
-test("requires tasks.owner_id to be non-null for migration 008", async () => {
-  const complete = await inspectMigration(
+test("carries forward prior schema checks and enforces tasks.owner_id for migration 008", async () => {
+  const enforced = await inspectMigration(
     createSchemaClient(false),
     "008_require_task_owner.sql"
   );
@@ -36,9 +36,7 @@ test("requires tasks.owner_id to be non-null for migration 008", async () => {
     "008_require_task_owner.sql"
   );
 
-  assert.deepEqual(complete, { complete: true, missing: [] });
-  assert.deepEqual(nullable, {
-    complete: false,
-    missing: ["column tasks.owner_id"],
-  });
+  assert.equal(enforced.missing.includes("column tasks.owner_id"), false);
+  assert.equal(enforced.missing.includes("column tasks.title"), true);
+  assert.equal(nullable.missing.includes("column tasks.owner_id"), true);
 });

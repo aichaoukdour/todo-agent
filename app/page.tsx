@@ -21,6 +21,7 @@ import {
   type AgentResponse,
   type ChatMessage,
   type Confirmation,
+  type ConversationSummary,
   type Task,
   type TaskPage,
   type TaskSort,
@@ -50,6 +51,9 @@ export default function Page() {
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [selectedConversationId, setSelectedConversationId] = useState("");
+  const [conversationsLoading, setConversationsLoading] = useState(false);
   const [draft, setDraft] = useState("");
   const [agentBusy, setAgentBusy] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
@@ -67,6 +71,7 @@ export default function Page() {
   const taskRequestVersionRef = useRef(0);
   const statsRequestVersionRef = useRef(0);
   const calendarRequestVersionRef = useRef(0);
+  const conversationRequestVersionRef = useRef(0);
 
   const loadTasks = useCallback(async (append = false) => {
     const cursor = append ? taskNextCursorRef.current : null;
@@ -140,6 +145,70 @@ export default function Page() {
     }
   }, [calendarMonth]);
 
+  const loadConversation = useCallback(async (conversationId: string) => {
+    const requestVersion = ++conversationRequestVersionRef.current;
+    setSelectedConversationId(conversationId);
+    setMessages([]);
+    setConversationsLoading(true);
+    try {
+      const response = await fetch(`/api/agent/conversations/${conversationId}`);
+      const result = (await response.json()) as {
+        id: string;
+        title: string;
+        updatedAt: string;
+        messages: ChatMessage[];
+        error?: string;
+      };
+      if (!response.ok) throw new Error(result.error ?? "Could not load conversation.");
+      if (requestVersion !== conversationRequestVersionRef.current) return null;
+      setConversations((current) =>
+        current
+          .map((conversation) =>
+            conversation.id === result.id
+              ? { id: result.id, title: result.title, updatedAt: result.updatedAt }
+              : conversation
+          )
+          .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+      );
+      setMessages(result.messages.length ? result.messages : initialMessages);
+      setError("");
+      return result.messages;
+    } catch (cause) {
+      if (requestVersion === conversationRequestVersionRef.current) {
+        setMessages(initialMessages);
+        setError(cause instanceof Error ? cause.message : "Could not load conversation.");
+      }
+      return null;
+    } finally {
+      if (requestVersion === conversationRequestVersionRef.current) {
+        setConversationsLoading(false);
+      }
+    }
+  }, []);
+
+  const createConversation = useCallback(async () => {
+    const requestVersion = ++conversationRequestVersionRef.current;
+    setConversationsLoading(true);
+    try {
+      const response = await fetch("/api/agent/conversations", { method: "POST" });
+      const result = (await response.json()) as ConversationSummary & { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Could not create conversation.");
+      if (requestVersion !== conversationRequestVersionRef.current) return null;
+      setConversations((current) => [
+        result,
+        ...current.filter((conversation) => conversation.id !== result.id),
+      ]);
+      await loadConversation(result.id);
+      return result.id;
+    } catch (cause) {
+      if (requestVersion === conversationRequestVersionRef.current) {
+        setError(cause instanceof Error ? cause.message : "Could not create conversation.");
+        setConversationsLoading(false);
+      }
+      return null;
+    }
+  }, [loadConversation]);
+
   useEffect(() => {
     if (!sessionUserId) {
       taskRequestVersionRef.current += 1;
@@ -164,6 +233,44 @@ export default function Page() {
   useEffect(() => {
     if (sessionUserId) void loadCalendar();
   }, [loadCalendar, sessionUserId]);
+
+  useEffect(() => {
+    const requestVersion = ++conversationRequestVersionRef.current;
+    if (!sessionUserId) {
+      setConversations([]);
+      setSelectedConversationId("");
+      setMessages(initialMessages);
+      setConversationsLoading(false);
+      return;
+    }
+
+    setConversationsLoading(true);
+    async function loadConversations() {
+      try {
+        const response = await fetch("/api/agent/conversations");
+        const result = (await response.json()) as ConversationSummary[] & { error?: string };
+        if (!response.ok) throw new Error(result.error ?? "Could not load conversations.");
+        if (requestVersion !== conversationRequestVersionRef.current) return;
+        setConversations(result);
+        if (result.length) {
+          await loadConversation(result[0].id);
+        } else {
+          setSelectedConversationId("");
+          setMessages(initialMessages);
+          setConversationsLoading(false);
+        }
+      } catch (cause) {
+        if (requestVersion === conversationRequestVersionRef.current) {
+          setError(cause instanceof Error ? cause.message : "Could not load conversations.");
+          setConversationsLoading(false);
+        }
+      }
+    }
+    void loadConversations();
+    return () => {
+      conversationRequestVersionRef.current += 1;
+    };
+  }, [loadConversation, sessionUserId]);
 
   const refreshDashboard = useCallback(async () => {
     await Promise.all([loadTasks(), loadStats(), loadCalendar()]);
@@ -204,91 +311,110 @@ export default function Page() {
 
   async function sendCommand(text: string) {
     const content = text.trim();
-    if (!content || agentBusy) return;
+    if (!content || agentBusy || conversationsLoading) return;
 
-    const nextMessages = [...messages, { role: "user" as const, content }];
-    setMessages(nextMessages);
-    setDraft("");
     setAgentBusy(true);
     setError("");
+    let conversationId = selectedConversationId;
 
     try {
+      if (!conversationId) {
+        const createdId = await createConversation();
+        if (!createdId) throw new Error("Could not create a conversation.");
+        conversationId = createdId;
+      }
+
+      setMessages((current) => [...current, { role: "user", content }]);
+      setDraft("");
       const response = await fetch("/api/agent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          messages: nextMessages.slice(-12).map(({ role, content: message }) => ({
-            role,
-            content: message,
-          })),
+          action: "message",
+          conversationId,
+          content,
         }),
       });
       const result = (await response.json()) as AgentResponse;
       if (!response.ok) throw new Error(result.error ?? "The agent request failed");
 
-      setMessages((current) => [
-        ...current,
-        {
-          role: "assistant",
-          content: result.message,
-          ...(result.confirmation ? { confirmation: result.confirmation } : {}),
-        },
-      ]);
+      await loadConversation(conversationId);
       if (result.taskSort) {
         setTaskSort(result.taskSort);
       } else {
         await Promise.all([loadTasks(), loadStats(), loadCalendar()]);
       }
     } catch (cause) {
-      setMessages((current) => [
-        ...current,
-        {
-          role: "assistant",
-          content:
-            cause instanceof Error ? cause.message : "Could not reach the agent.",
-        },
-      ]);
+      const storedMessages = conversationId
+        ? await loadConversation(conversationId)
+        : null;
+      const requestWasStored =
+        storedMessages?.at(-2)?.role === "user" &&
+        storedMessages.at(-2)?.content === content &&
+        storedMessages.at(-1)?.role === "assistant";
+      if (!requestWasStored) {
+        setMessages((current) => [
+          ...current,
+          {
+            role: "assistant",
+            content:
+              cause instanceof Error ? cause.message : "Could not reach the agent.",
+          },
+        ]);
+      }
     } finally {
       setAgentBusy(false);
     }
   }
 
   async function confirmDeletion(confirmation: Confirmation) {
+    if (!selectedConversationId) return;
     setAgentBusy(true);
     try {
       const response = await fetch("/api/agent", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirmationToken: confirmation.token }),
+        body: JSON.stringify({
+          action: "confirm_delete",
+          conversationId: selectedConversationId,
+          confirmationToken: confirmation.token,
+        }),
       });
-      const result = await response.json();
+      const result = (await response.json()) as { error?: string };
       if (!response.ok) throw new Error(result.error ?? "Could not delete task");
 
-      setMessages((current) => [
-        ...current.map((message) =>
-          message.confirmation?.token === confirmation.token
-            ? { ...message, confirmation: undefined }
-            : message
-        ),
-        { role: "assistant", content: result.message },
-      ]);
+      await loadConversation(selectedConversationId);
       await refreshDashboard();
     } catch (cause) {
+      await loadConversation(selectedConversationId);
       setError(cause instanceof Error ? cause.message : "Could not delete task.");
     } finally {
       setAgentBusy(false);
     }
   }
 
-  function cancelDeletion(token: string) {
-    setMessages((current) => [
-      ...current.map((message) =>
-        message.confirmation?.token === token
-          ? { ...message, confirmation: undefined }
-          : message
-      ),
-      { role: "assistant", content: "Okay, I will keep the task." },
-    ]);
+  async function cancelDeletion(token: string) {
+    if (!selectedConversationId) return;
+    setAgentBusy(true);
+    try {
+      const response = await fetch("/api/agent", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "cancel_delete",
+          conversationId: selectedConversationId,
+          confirmationToken: token,
+        }),
+      });
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Could not cancel deletion.");
+      await loadConversation(selectedConversationId);
+    } catch (cause) {
+      await loadConversation(selectedConversationId);
+      setError(cause instanceof Error ? cause.message : "Could not cancel deletion.");
+    } finally {
+      setAgentBusy(false);
+    }
   }
 
   function submitChat(event: FormEvent<HTMLFormElement>) {
@@ -573,14 +699,19 @@ export default function Page() {
                   {showAssistantPanel && (
                     <AssistantPanel
                       messages={messages}
+                      conversations={conversations}
+                      selectedConversationId={selectedConversationId}
+                      conversationsLoading={conversationsLoading}
                       agentBusy={agentBusy}
                       draft={draft}
                       chatLogRef={chatLogRef}
                       chatInputRef={chatInputRef}
                       onDraft={setDraft}
                       onSubmit={submitChat}
+                      onSelectConversation={(conversationId) => void loadConversation(conversationId)}
+                      onNewConversation={() => void createConversation()}
                       onConfirmDeletion={(confirmation) => void confirmDeletion(confirmation)}
-                      onCancelDeletion={cancelDeletion}
+                      onCancelDeletion={(token) => void cancelDeletion(token)}
                     />
                   )}
                 </section>

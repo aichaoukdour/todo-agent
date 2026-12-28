@@ -3,6 +3,8 @@
 A productivity dashboard for managing tasks with calendar views, search, and CSV export. Built with Next.js, PostgreSQL, and a Groq-powered assistant for task management.
 Tasks can be added, edited, listed, and sorted in chat, with optional due dates and scheduled times. A time without a date is scheduled for today. Deletion requires a confirmation and the confirmation expires after five minutes.
 
+Conversations are stored per account in PostgreSQL, including assistant responses and tool interactions. The browser sends only the new user message; the server replays the six most recent completed turns, so follow-ups such as “Tomorrow” retain their context without trusting client-supplied assistant messages. Older turns remain stored in the transcript.
+
 ## Run the local database with Docker
 
 Docker Compose is the only supported local development database setup; you do not need to install PostgreSQL on the host. Copy `.env.example` to `.env` and `.env.local.example` to `.env.local`. Use the same database password in both files, then set your Groq key in `.env.local`.
@@ -23,7 +25,7 @@ docker compose exec postgres pg_isready -U myuser -d mydatabase
 npm run db:migrate
 ```
 
-This applies the task, Better Auth, task ownership, scheduled-time, and assistant rate-limit migrations. Migration `008_require_task_owner.sql` refuses to enforce `NOT NULL` while any task is unowned; it never guesses which account owns existing data. If this happens, create and verify the correct account, inspect the unowned tasks, and use the bulk assignment command only if every unowned task belongs to that same account:
+This applies the task, Better Auth, task ownership, scheduled-time, assistant rate-limit, and persistent conversation migrations. Migration `008_require_task_owner.sql` refuses to enforce `NOT NULL` while any task is unowned; it never guesses which account owns existing data. If this happens, create and verify the correct account, inspect the unowned tasks, and use the bulk assignment command only if every unowned task belongs to that same account:
 
 ```bash
 npm run db:assign-legacy -- your-email@example.com --confirm-all-unowned
@@ -40,7 +42,7 @@ ORDER BY id;
 
 If unowned tasks have different owners or you cannot verify their owner, do not run the bulk command; prepare an explicit per-task ownership mapping instead. Rerun `npm run db:migrate` after ownership is resolved.
 
-Migration runs are serialized with a PostgreSQL advisory lock and each migration is transactional. The runner records successful migrations and SHA-256 checksums in `schema_migrations`, and refuses to run if an applied SQL file has changed; create a new migration instead of editing applied SQL. On databases that predate this tracking, it verifies each migration's expected schema before recording it as a baseline. Existing filename-only history receives checksums only after the corresponding schema is verified; if the schema is partial or inconsistent, the command stops rather than recording it as applied.
+Migration runs are serialized with a PostgreSQL advisory lock and each migration is transactional. The runner records successful migrations and SHA-256 checksums in `schema_migrations`, and refuses to run if an applied SQL file has changed; create a new migration instead of editing applied SQL. On databases that predate this tracking, it verifies a migration's expected schema before recording it as a baseline. For recorded history, it validates the latest schema snapshot rather than obsolete intermediate snapshots, while checking every available SQL checksum.
 
 Each account stores an IANA timezone. New accounts use the browser's timezone when available; otherwise the default is `Africa/Casablanca`. Update it in the account profile. The assistant's relative-date interpretation, due-today statistics, and date fallback for time-only tasks use that user's timezone.
 
@@ -78,11 +80,12 @@ Open [http://localhost:3000](http://localhost:3000). The app includes the daily,
 
 Start at the route handler and follow the call chain:
 
-1. `app/api/agent/route.ts` validates chat requests and handles delete confirmation clicks. It requires a Better Auth session.
-2. `lib/agent.ts` runs the Groq conversation and dispatches model tool calls.
-3. `lib/tools.ts` defines the assistant tools and validates each tool's input.
-4. `lib/tasks/model.ts`, `repository.ts`, and `delete-confirmations.ts` define task data, PostgreSQL queries, and the confirmation transaction.
-5. `lib/db.ts` owns the shared PostgreSQL connection pool.
+1. `app/api/agent/route.ts` validates chat actions, authenticates requests, loads server-owned history, and handles delete confirmations.
+2. `lib/agent-conversations.ts` owns conversation persistence, recent-history retrieval, and transcript loading.
+3. `lib/agent.ts` runs the Groq conversation and dispatches model tool calls.
+4. `lib/tools.ts` defines the assistant tools and validates each tool's input.
+5. `lib/tasks/model.ts`, `repository.ts`, and `delete-confirmations.ts` define task data, PostgreSQL queries, and the confirmation transaction.
+6. `lib/db.ts` owns the shared PostgreSQL connection pool.
 6. `lib/auth.ts` configures Better Auth with PostgreSQL, email/password accounts, and database sessions. `lib/session.ts` resolves the current user for protected routes.
 
 The browser task list starts at `app/api/tasks/route.ts` and reads through the same repository. It pages results (`limit` and `cursor`) with a maximum page size of 100; search and category filtering run in PostgreSQL. Dashboard totals and categories come from `/api/tasks/stats`, while `/api/tasks/calendar` returns only the requested 42-day date range. All three operations enforce ownership using the authenticated session. Tasks without due dates remain in the task list and totals but do not appear on the calendar. Recurring tasks are not currently supported.
@@ -93,6 +96,7 @@ The browser task list starts at `app/api/tasks/route.ts` and reads through the s
 app/api/auth/[...all]/route.ts Better Auth endpoints
 app/api/tasks/route.ts       Authenticated task list endpoint
 app/api/agent/route.ts       AI task commands and delete confirmation
+app/api/agent/conversations/ Account-owned conversation endpoints
 app/auth-panel.tsx           Email/password sign-in and registration
 lib/auth.ts                  Better Auth server configuration
 lib/session.ts               Server-side session lookup
@@ -104,6 +108,7 @@ lib/tasks/index.ts           Task module exports
 lib/tools.ts                 Assistant task tools
 db/migrations/               SQL schema migrations
 db/migrations/008_require_task_owner.sql  Refuses unowned tasks and enforces task ownership
+db/migrations/009_agent_conversations.sql Persistent assistant conversation schema
 scripts/migrate.mjs          Applies the SQL migrations
 scripts/assign-legacy-tasks.mjs  Assigns verified legacy task ownership explicitly
 scripts/import-csv.mjs       Imports dashboard CSV exports for a verified owner

@@ -4,6 +4,7 @@ import {
   formatTime,
   type ChatMessage,
   type Confirmation,
+  type ConversationSummary,
   type Task,
 } from "./dashboard-utils";
 
@@ -84,22 +85,32 @@ export function TaskListPanel({
 
 export function AssistantPanel({
   messages,
+  conversations,
+  selectedConversationId,
+  conversationsLoading,
   agentBusy,
   draft,
   chatLogRef,
   chatInputRef,
   onDraft,
   onSubmit,
+  onSelectConversation,
+  onNewConversation,
   onConfirmDeletion,
   onCancelDeletion,
 }: {
   messages: ChatMessage[];
+  conversations: ConversationSummary[];
+  selectedConversationId: string;
+  conversationsLoading: boolean;
   agentBusy: boolean;
   draft: string;
   chatLogRef: RefObject<HTMLDivElement | null>;
   chatInputRef: RefObject<HTMLTextAreaElement | null>;
   onDraft: (value: string) => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onSelectConversation: (conversationId: string) => void;
+  onNewConversation: () => void;
   onConfirmDeletion: (confirmation: Confirmation) => void;
   onCancelDeletion: (token: string) => void;
 }) {
@@ -108,13 +119,32 @@ export function AssistantPanel({
       <div className="chat-heading">
         <div className="agent-mark">A</div>
         <div><h2>AI assistant</h2><p>Groq + PostgreSQL</p></div>
+        <div className="chat-conversation-controls">
+          <label className="visually-hidden" htmlFor="conversation-select">Conversation</label>
+          <select
+            id="conversation-select"
+            value={selectedConversationId}
+            onChange={(event) => onSelectConversation(event.target.value)}
+            disabled={conversationsLoading || agentBusy || !conversations.length}
+          >
+            {!conversations.length && <option value="">New conversation</option>}
+            {conversations.map((conversation) => (
+              <option key={conversation.id} value={conversation.id}>
+                {conversation.title}
+              </option>
+            ))}
+          </select>
+          <button type="button" onClick={onNewConversation} disabled={conversationsLoading || agentBusy}>
+            New
+          </button>
+        </div>
         <span className="online-dot" />
       </div>
       <div className="chat-log" ref={chatLogRef} aria-live="polite">
         {messages.map((message, index) => (
           <div
             className={`chat-message ${message.role === "user" ? "from-user" : "from-assistant"}`}
-            key={`${message.role}-${index}`}
+            key={message.id ?? `${message.role}-${index}`}
           >
             <p>{message.content}</p>
             {message.confirmation && (
@@ -154,9 +184,9 @@ export function AssistantPanel({
           placeholder="Ask, add tasks with dates or times, update, or sort..."
           rows={2}
           maxLength={2000}
-          disabled={agentBusy}
+          disabled={agentBusy || conversationsLoading}
         />
-        <button type="submit" disabled={agentBusy || !draft.trim()}>Send</button>
+        <button type="submit" disabled={agentBusy || conversationsLoading || !draft.trim()}>Send</button>
         <span>Deletes always need your confirmation.</span>
       </form>
     </section>

@@ -107,15 +107,21 @@ export async function runMigrations(client, migrations, inspect = inspectMigrati
     const applied = new Map(
       history.map(({ filename, checksum }) => [filename, checksum])
     );
+    const latestApplied = [...migrations]
+      .reverse()
+      .find(({ filename }) => applied.has(filename));
+    if (latestApplied) {
+      const result = await inspect(client, latestApplied.filename);
+      if (!result.complete) {
+        throw new Error(
+          `Recorded migration ${latestApplied.filename} does not match the current schema; missing ${result.missing.join(", ")}.`
+        );
+      }
+    }
+
     for (const migration of migrations) {
       const checksum = checksumMigration(migration.sql);
-      const result = await inspect(client, migration.filename);
       if (applied.has(migration.filename)) {
-        if (!result.complete) {
-          throw new Error(
-            `Recorded migration ${migration.filename} does not match the current schema; missing ${result.missing.join(", ")}.`
-          );
-        }
         const recordedChecksum = applied.get(migration.filename);
         if (
           recordedChecksum !== null &&
@@ -139,7 +145,7 @@ export async function runMigrations(client, migrations, inspect = inspectMigrati
             }
           });
           console.log(
-            `Recorded checksum for existing migration ${migration.filename} (schema verified).`
+            `Recorded checksum for existing migration ${migration.filename}.`
           );
           continue;
         }
@@ -147,6 +153,7 @@ export async function runMigrations(client, migrations, inspect = inspectMigrati
         continue;
       }
 
+      const result = await inspect(client, migration.filename);
       await inTransaction(client, async () => {
         if (!result.complete) {
           await client.query(migration.sql);
