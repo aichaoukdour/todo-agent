@@ -1,3 +1,4 @@
+
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
 import { runAgent } from "../../../lib/agent";
@@ -35,10 +36,15 @@ export const dynamic = "force-dynamic";
 export async function POST(request: Request) {
   let turnId: string | undefined;
   let failureLogged = false;
+
   try {
     const user = await getSessionUser();
+
     if (!user) {
-      return NextResponse.json({ error: "Sign in to use the task assistant." }, { status: 401 });
+      return NextResponse.json(
+        { error: "Sign in to use the task assistant." },
+        { status: 401 }
+      );
     }
 
     const body = agentRequestBodySchema.parse(await request.json());
@@ -49,15 +55,15 @@ export async function POST(request: Request) {
         body.conversationId,
         body.confirmationToken
       );
+
       if (!deleted) {
         return NextResponse.json(
           { error: "This delete confirmation expired or is no longer valid." },
           { status: 410 }
         );
       }
-      return NextResponse.json({
-        message: `Deleted "${deleted.title}".`,
-      });
+
+      return NextResponse.json({ message: `Deleted "${deleted.title}".` });
     }
 
     if (body.action === "cancel_delete") {
@@ -66,16 +72,19 @@ export async function POST(request: Request) {
         body.conversationId,
         body.confirmationToken
       );
+
       if (!canceled) {
         return NextResponse.json(
           { error: "This delete confirmation expired or is no longer valid." },
           { status: 410 }
         );
       }
+
       return NextResponse.json({ message: "Okay, I will keep the task." });
     }
 
     const rateLimit = await consumeAgentRequest(user.id);
+
     if (!rateLimit.allowed) {
       console.warn(
         JSON.stringify({
@@ -84,6 +93,7 @@ export async function POST(request: Request) {
           turnId: null,
         })
       );
+
       return NextResponse.json(
         {
           error: getAgentErrorMessage(429, "AGENT_RATE_LIMITED"),
@@ -101,6 +111,7 @@ export async function POST(request: Request) {
     let leaseHeartbeat:
       | Awaited<ReturnType<typeof startAgentTurnLeaseHeartbeat>>
       | undefined;
+
     try {
       const turn = await startAgentTurn(
         user.id,
@@ -108,6 +119,7 @@ export async function POST(request: Request) {
         body.requestId,
         body.content
       );
+
       if (turn.kind === "active") {
         return NextResponse.json(
           {
@@ -117,6 +129,7 @@ export async function POST(request: Request) {
           { status: 409 }
         );
       }
+
       if (turn.kind === "duplicate") {
         return NextResponse.json(
           {
@@ -129,12 +142,18 @@ export async function POST(request: Request) {
           { status: 409 }
         );
       }
+
       const currentTurnId = turn.turnId;
       turnId = currentTurnId;
       const turnLease = turn.lease;
-      if (!turnLease) throw new Error("The agent turn lease was not created.");
+
+      if (!turnLease) {
+        throw new Error("The agent turn lease was not created.");
+      }
+
       currentLease = turnLease;
       const controller = new AbortController();
+
       leaseHeartbeat = await startAgentTurnLeaseHeartbeat(
         user.id,
         body.conversationId,
@@ -142,11 +161,13 @@ export async function POST(request: Request) {
         turnLease,
         controller
       );
+
       const history = await getRecentAgentHistory(
         user.id,
         body.conversationId,
         currentTurnId
       );
+
       const result = await runAgent(
         user.id,
         user.timezone,
@@ -165,8 +186,10 @@ export async function POST(request: Request) {
         turnLease,
         controller.signal
       );
+
       await leaseHeartbeat.stop();
       leaseHeartbeat.assertHealthy();
+
       await finishAgentTurn(
         user.id,
         body.conversationId,
@@ -174,15 +197,20 @@ export async function POST(request: Request) {
         "completed",
         turnLease
       );
+
       return NextResponse.json(result);
     } catch (error) {
+      console.error("[agent turn error]", error);
+
       await leaseHeartbeat?.stop();
+
       if (
         error instanceof AgentTurnLeaseLostError ||
         leaseHeartbeat?.failure instanceof AgentTurnLeaseLostError
       ) {
         logAgentFailure(error, turnId);
         failureLogged = true;
+
         return NextResponse.json(
           {
             error:
@@ -192,18 +220,24 @@ export async function POST(request: Request) {
           { status: 409 }
         );
       }
+
       logAgentFailure(error, turnId);
       failureLogged = true;
+
       let persistedMutations: CompletedTaskMutation[] = [];
+
       if (turnId) {
         const effects = await getCommittedAgentToolEffects(turnId);
         persistedMutations = getCommittedTaskMutations(effects);
       }
+
       const mutations =
         persistedMutations.length > 0
           ? persistedMutations
           : completedTaskMutations;
+
       const outcome = getAgentFailureOutcome(error, mutations);
+
       try {
         await persistAgentFailure(
           outcome,
@@ -212,6 +246,7 @@ export async function POST(request: Request) {
             if (!currentLease) {
               throw new Error("The agent turn lease is unavailable.");
             }
+
             return failAgentTurn(
               user.id,
               body.conversationId,
@@ -225,6 +260,7 @@ export async function POST(request: Request) {
         logAgentFailure(persistenceError, turnId);
         throw persistenceError;
       }
+
       if (
         error instanceof ZodError ||
         error instanceof SyntaxError ||
@@ -232,6 +268,7 @@ export async function POST(request: Request) {
       ) {
         throw error;
       }
+
       return NextResponse.json(outcome.body, {
         status: outcome.status,
         headers: outcome.headers,
@@ -240,20 +277,33 @@ export async function POST(request: Request) {
       await leaseHeartbeat?.stop();
     }
   } catch (error) {
+    console.error("[agent route error]", error);
+
     if (error instanceof ZodError) {
       return NextResponse.json(
         { error: "Invalid request", details: error.issues },
         { status: 400 }
       );
     }
+
     if (error instanceof SyntaxError) {
-      return NextResponse.json({ error: "Invalid JSON request body." }, { status: 400 });
-    }
-    if (error instanceof AgentConversationNotFoundError) {
-      return NextResponse.json({ error: "Conversation not found." }, { status: 404 });
+      return NextResponse.json(
+        { error: "Invalid JSON request body." },
+        { status: 400 }
+      );
     }
 
-    if (!failureLogged) logAgentFailure(error, turnId);
+    if (error instanceof AgentConversationNotFoundError) {
+      return NextResponse.json(
+        { error: "Conversation not found." },
+        { status: 404 }
+      );
+    }
+
+    if (!failureLogged) {
+      logAgentFailure(error, turnId);
+    }
+
     return NextResponse.json(
       { error: "Could not run the agent. Please try again." },
       { status: 500 }

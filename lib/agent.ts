@@ -1,6 +1,13 @@
+
 import "server-only";
 import type { ChatCompletionMessageParam } from "groq-sdk/resources/chat/completions";
-import { getGroqClient, getModel } from "./llm";
+import { APIConnectionError } from "groq-sdk";
+import {
+  getGroqClient,
+  getModel,
+  getOpenRouterClient,
+  getOpenRouterModel,
+} from "./llm";
 import { runTaskTool, taskTools } from "./tools";
 import type { DeleteConfirmation } from "./tasks";
 import type { PersistedAgentEvent } from "./agent-conversations";
@@ -24,13 +31,28 @@ export type AgentMessage = Extract<
   { role: "user" | "assistant" | "tool" }
 >;
 
+type AgentToolCall = NonNullable<
+  Extract<
+    ChatCompletionMessageParam,
+    { role: "assistant" }
+  >["tool_calls"]
+>[number];
+
 export type AgentResult = {
   message: string;
   confirmation?: DeleteConfirmation;
-  taskSort?: { by: "title" | "priority" | "due" | "status"; direction: "ascending" | "descending" };
+  taskSort?: {
+    by: "title" | "priority" | "due" | "status";
+    direction: "ascending" | "descending";
+  };
 };
 
-function createSystemPrompt(today: string, tomorrow: string, yesterday: string, timeZone: string): string {
+function createSystemPrompt(
+  today: string,
+  tomorrow: string,
+  yesterday: string,
+  timeZone: string
+): string {
   return `You are the task assistant for a PostgreSQL-backed task list.
 The user's timezone is ${timeZone}. Today is ${today}, tomorrow is ${tomorrow}, and yesterday was ${yesterday} in that timezone.
 Interpret today, tomorrow, yesterday, and other relative calendar dates using the user's local calendar in this timezone. Do not calculate relative dates by adding fixed 24-hour durations across daylight-saving changes.
@@ -45,6 +67,23 @@ For every deletion, call request_delete_confirmation. This only prepares a confi
 Keep replies brief and clear. Do not invent tasks or task data.`;
 }
 
+function shouldFallbackToOpenRouter(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+
+  if (error instanceof APIConnectionError) return true;
+
+  const status =
+    "status" in error
+      ? (error as { status?: number }).status
+      : undefined;
+
+  return (
+    status === 408 ||
+    status === 429 ||
+    (typeof status === "number" && status >= 500)
+  );
+}
+
 export async function runAgent(
   ownerId: string,
   timeZone: string,
@@ -57,7 +96,9 @@ export async function runAgent(
   signal: AbortSignal
 ): Promise<AgentResult> {
   let taskSort: AgentResult["taskSort"];
+
   const today = getCurrentDateInTimeZone(timeZone);
+
   const messages: ChatCompletionMessageParam[] = [
     {
       role: "system",
@@ -75,44 +116,108 @@ export async function runAgent(
     process.env.GROQ_DEV_SIMULATION,
     process.env.NODE_ENV
   );
-  if (simulatedError) throw simulatedError;
 
-  const client = getGroqClient();
+  if (simulatedError) throw simulatedError;
 
   for (let round = 0; round < 6; round += 1) {
     signal.throwIfAborted();
+
     await assertActiveAgentTurnLease(
       ownerId,
       conversationId,
       turnId,
       lease
     );
-    const response = await client.chat.completions.create({
-      model: getModel(),
+
+    const request = {
       messages,
       tools: taskTools,
-      tool_choice: "auto",
+      tool_choice: "auto" as const,
       parallel_tool_calls: false,
       max_completion_tokens: 1200,
-      stream: false,
-    }, { signal });
-    signal.throwIfAborted();
-    await assertActiveAgentTurnLease(
-      ownerId,
-      conversationId,
-      turnId,
-      lease
-    );
+      stream: false as const,
+    };
 
-    const assistant = response.choices[0]?.message;
-    if (!assistant) throw new Error("The model returned an empty response");
+    let response;
 
-    const toolCalls = assistant.tool_calls ?? [];
+    try {
+      response = await getGroqClient().chat.completions.create(
+        { ...request, model: getModel() },
+        { signal }
+      );
+
+      console.info("[agent provider] Groq");
+    } catch (error) {
+      signal.throwIfAborted();
+
+      if (!shouldFallbackToOpenRouter(error)) {
+        throw error;
+      }
+
+      console.info(
+        "[agent provider] Groq failed; switching to OpenRouter",
+        {
+          status:
+            error && typeof error === "object" && "status" in error
+              ? error.status
+              : undefined,
+          model: getOpenRouterModel(),
+        }
+      );
+
+      try {
+        const openRouterRequest = {
+          ...request,
+          model: getOpenRouterModel(),
+        } as import("openai").default.Chat.Completions.ChatCompletionCreateParamsNonStreaming;
+
+        response = await getOpenRouterClient().chat.completions.create(
+          openRouterRequest,
+          { signal }
+        );
+
+        console.info("[agent provider] OpenRouter");
+      } catch (fallbackError) {
+        if (
+          fallbackError &&
+          typeof fallbackError === "object"
+        ) {
+          Object.defineProperty(fallbackError, "provider", {
+            value: "openrouter",
+            configurable: true,
+          });
+        }
+
+        throw fallbackError;
+      }
+    }
+
+    const rawAssistant = response.choices[0]?.message;
+
+    if (!rawAssistant) {
+      throw new Error("The model returned an empty response");
+    }
+
+    // Keep only function tool calls supported by this agent.
+    const toolCalls: AgentToolCall[] = (
+      rawAssistant.tool_calls ?? []
+    ).filter(
+      (call) => call.type === "function"
+    ) as unknown as AgentToolCall[];
+
+    const assistant = {
+      content: rawAssistant.content,
+      tool_calls: toolCalls,
+    };
+
     if (!toolCalls.length) {
       const message =
         assistant.content?.trim() || "I could not form a response.";
+
       signal.throwIfAborted();
+
       await persistEvent({ role: "assistant", content: message });
+
       return {
         message,
         ...(taskSort ? { taskSort } : {}),
@@ -123,9 +228,15 @@ export async function runAgent(
       role: "assistant",
       content: assistant.content,
       tool_calls: toolCalls,
-    } satisfies Extract<ChatCompletionMessageParam, { role: "assistant" }>;
+    } satisfies Extract<
+      ChatCompletionMessageParam,
+      { role: "assistant" }
+    >;
+
     messages.push(assistantMessage);
+
     signal.throwIfAborted();
+
     await persistEvent(assistantMessage);
 
     for (const toolCall of toolCalls) {
@@ -134,16 +245,21 @@ export async function runAgent(
         confirmation?: DeleteConfirmation;
         taskSort?: AgentResult["taskSort"];
       };
+
       try {
         signal.throwIfAborted();
+
         await assertActiveAgentTurnLease(
           ownerId,
           conversationId,
           turnId,
           lease
         );
+
         signal.throwIfAborted();
+
         const args = JSON.parse(toolCall.function.arguments || "{}");
+
         result = await runTaskTool(
           ownerId,
           timeZone,
@@ -156,43 +272,71 @@ export async function runAgent(
             toolCallId: toolCall.id,
           }
         );
+
         signal.throwIfAborted();
       } catch (error) {
-        if (signal.aborted || error instanceof AgentTurnLeaseLostError) {
+        if (
+          signal.aborted ||
+          error instanceof AgentTurnLeaseLostError
+        ) {
           throw error;
         }
+
         result = {
           result: {
-            error: error instanceof Error ? error.message : "Invalid tool input",
+            error:
+              error instanceof Error
+                ? error.message
+                : "Invalid tool input",
           },
         };
       }
 
       signal.throwIfAborted();
+
       const toolMessage = await persistAgentToolResult(
         toolCall.id,
         toolCall.function.name,
         result.result,
         persistEvent,
         onTaskMutation
-      ) satisfies Extract<ChatCompletionMessageParam, { role: "tool" }>;
+      ) satisfies Extract<
+        ChatCompletionMessageParam,
+        { role: "tool" }
+      >;
+
       messages.push(toolMessage);
 
       if (result.confirmation) {
         const message = `Please confirm deleting "${result.confirmation.title}".`;
+
         signal.throwIfAborted();
-        await persistEvent({ role: "assistant", content: message });
+
+        await persistEvent({
+          role: "assistant",
+          content: message,
+        });
+
         return {
           message,
           confirmation: result.confirmation,
         };
       }
-      if (result.taskSort) taskSort = result.taskSort;
+
+      if (result.taskSort) {
+        taskSort = result.taskSort;
+      }
     }
   }
 
-  const message = "I could not finish that command. Please try a simpler request.";
-  await persistEvent({ role: "assistant", content: message });
+  const message =
+    "I could not finish that command. Please try a simpler request.";
+
+  await persistEvent({
+    role: "assistant",
+    content: message,
+  });
+
   return {
     message,
     ...(taskSort ? { taskSort } : {}),
