@@ -9,6 +9,10 @@ import {
   shouldRefreshDashboardAfterAgentFailure,
 } from "../lib/agent-partial-completion.mjs";
 import { authClient } from "../lib/auth-client";
+import {
+  DEFAULT_APPLICATION_TIME_ZONE,
+  getCurrentDateInTimeZone,
+} from "../lib/application-timezone.mjs";
 import { AssistantPanel, TaskListPanel } from "./dashboard-panels";
 import {
   buildCalendarDays,
@@ -42,9 +46,24 @@ const initialMessages: ChatMessage[] = [
   },
 ];
 
+function dateFromKey(dateKey: string): Date {
+  return new Date(`${dateKey}T00:00:00.000Z`);
+}
+
+function dateKeyFromUTC(date: Date): string {
+  return [
+    date.getUTCFullYear(),
+    String(date.getUTCMonth() + 1).padStart(2, "0"),
+    String(date.getUTCDate()).padStart(2, "0"),
+  ].join("-");
+}
+
 export default function Page() {
   const { data: session, isPending: sessionPending } = authClient.useSession();
   const sessionUserId = session?.user.id;
+  const accountTimeZone =
+    session?.user.timezone ?? DEFAULT_APPLICATION_TIME_ZONE;
+  const accountToday = getCurrentDateInTimeZone(accountTimeZone);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [calendarTasks, setCalendarTasks] = useState<Task[]>([]);
   const [taskStats, setTaskStats] = useState<TaskStats | null>(null);
@@ -63,8 +82,10 @@ export default function Page() {
   const [agentBusy, setAgentBusy] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("");
-  const [calendarMonth, setCalendarMonth] = useState(() => new Date());
-  const [selectedCalendarDay, setSelectedCalendarDay] = useState(() => localDateKey(new Date()));
+  const [calendarMonth, setCalendarMonth] = useState(() =>
+    dateFromKey(accountToday)
+  );
+  const [selectedCalendarDay, setSelectedCalendarDay] = useState(accountToday);
   const [calendarView, setCalendarView] = useState<"Daily" | "Weekly" | "Monthly">("Weekly");
   const [showTasksPanel, setShowTasksPanel] = useState(false);
   const [showAssistantPanel, setShowAssistantPanel] = useState(false);
@@ -82,6 +103,15 @@ export default function Page() {
     content: string;
     requestId: string;
   } | null>(null);
+
+  // Reset calendar selection when the account or its timezone changes.
+  useEffect(() => {
+    if (!sessionUserId) return;
+
+    const today = getCurrentDateInTimeZone(accountTimeZone);
+    setCalendarMonth(dateFromKey(today));
+    setSelectedCalendarDay(today);
+  }, [sessionUserId, accountTimeZone]);
 
   const loadTasks = useCallback(async (append = false) => {
     const cursor = append ? taskNextCursorRef.current : null;
@@ -556,17 +586,38 @@ export default function Page() {
   }
 
   function moveCalendarMonth(amount: number) {
-    const next = new Date(calendarMonth.getFullYear(), calendarMonth.getMonth() + amount, 1);
+    const next = new Date(
+      Date.UTC(
+        calendarMonth.getUTCFullYear(),
+        calendarMonth.getUTCMonth() + amount,
+        1
+      )
+    );
     setCalendarMonth(next);
-    setSelectedCalendarDay(localDateKey(next));
+    setSelectedCalendarDay(dateKeyFromUTC(next));
   }
 
   function movePlanner(amount: number) {
-    const selected = new Date(`${selectedCalendarDay}T00:00:00`);
-    if (calendarView === "Monthly") selected.setMonth(selected.getMonth() + amount);
-    else selected.setDate(selected.getDate() + amount * (calendarView === "Weekly" ? 7 : 1));
-    setCalendarMonth(new Date(selected.getFullYear(), selected.getMonth(), 1));
-    setSelectedCalendarDay(localDateKey(selected));
+    const selected = dateFromKey(selectedCalendarDay);
+
+    if (calendarView === "Monthly") {
+      selected.setUTCMonth(selected.getUTCMonth() + amount);
+    } else {
+      const daysToMove = amount * (calendarView === "Weekly" ? 7 : 1);
+      selected.setUTCDate(selected.getUTCDate() + daysToMove);
+    }
+
+    setCalendarMonth(
+      new Date(
+        Date.UTC(
+          selected.getUTCFullYear(),
+          selected.getUTCMonth(),
+          1
+        )
+      )
+    );
+
+    setSelectedCalendarDay(dateKeyFromUTC(selected));
   }
 
   function changeWaterIntake(amount: number) {
@@ -577,7 +628,7 @@ export default function Page() {
     localStorage.setItem(WATER_STORAGE_KEY, JSON.stringify({ date: currentDay, entries: next }));
   }
 
-  const today = localDateKey(new Date());
+  const today = getCurrentDateInTimeZone(accountTimeZone);
   const waterTotal = waterEntries.reduce((sum, amount) => sum + amount, 0);
   const waterPercent = Math.min(100, Math.round((waterTotal / WATER_GOAL_ML) * 100));
   const waterRemaining = Math.max(0, WATER_GOAL_ML - waterTotal);
@@ -592,17 +643,17 @@ export default function Page() {
   const selectedDayTasks = sortTasksForDisplay(
     calendarTasksByDate.get(selectedCalendarDay) ?? []
   );
-  const selectedDate = new Date(`${selectedCalendarDay}T00:00:00`);
+  const selectedDate = dateFromKey(selectedCalendarDay);
   const plannerDays = buildPlanner(
     calendarView,
     selectedCalendarDay,
     calendarTasksByDate
   );
   const plannerTitle = calendarView === "Daily"
-    ? selectedDate.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" })
+    ? selectedDate.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" , timeZone: "UTC"})
     : calendarView === "Weekly"
-      ? `${plannerDays[0]?.date.toLocaleDateString("en-US", { month: "short", day: "numeric" })} – ${plannerDays[6]?.date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}`
-      : selectedDate.toLocaleDateString("en-US", { month: "long", year: "numeric" });
+      ? `${plannerDays[0]?.date.toLocaleDateString("en-US", { month: "short", day: "numeric" , timeZone: "UTC"})} – ${plannerDays[6]?.date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" , timeZone: "UTC"})}`
+      : selectedDate.toLocaleDateString("en-US", { month: "long", year: "numeric" , timeZone: "UTC"});
 
   if (sessionPending) {
     return <main className="auth-screen"><p role="status">Checking your session…</p></main>;
@@ -686,14 +737,14 @@ export default function Page() {
                   <aside className="tf-calendar-sidebar">
                     <section className="tf-mini-calendar dashboard-card" aria-label="Choose a date">
                       <div className="tf-mini-heading">
-                        <h2>{calendarMonth.toLocaleDateString("en-US", { month: "long", year: "numeric" })}</h2>
+                        <h2>{calendarMonth.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })}</h2>
                         <div><button type="button" onClick={() => moveCalendarMonth(-1)} aria-label="Previous month">‹</button><button type="button" onClick={() => moveCalendarMonth(1)} aria-label="Next month">›</button></div>
                       </div>
                       <div className="tf-mini-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day}>{day}</span>)}</div>
                       <div className="tf-mini-days">
                         {calendarDays.map((day) => (
-                          <button key={day.key} type="button" onClick={() => { setSelectedCalendarDay(day.key); if (!day.inMonth) setCalendarMonth(new Date(day.date.getFullYear(), day.date.getMonth(), 1)); }} className={`${day.inMonth ? "" : "outside"} ${day.isToday ? "today" : ""} ${selectedCalendarDay === day.key ? "selected" : ""}`} aria-label={`${day.key}${day.taskCount ? `, ${day.taskCount} open tasks` : ""}`}>
-                            {day.date.getDate()}{day.taskCount > 0 && <i />}
+                          <button key={day.key} type="button" onClick={() => { setSelectedCalendarDay(day.key); if (!day.inMonth) setCalendarMonth(new Date(Date.UTC(day.date.getUTCFullYear(), day.date.getUTCMonth(), 1))); }} className={`${day.inMonth ? "" : "outside"} ${day.isToday ? "today" : ""} ${selectedCalendarDay === day.key ? "selected" : ""}`} aria-label={`${day.key}${day.taskCount ? `, ${day.taskCount} open tasks` : ""}`}>
+                            {day.date.getUTCDate()}{day.taskCount > 0 && <i />}
                           </button>
                         ))}
                       </div>
@@ -719,12 +770,12 @@ export default function Page() {
                   <section className={`tf-schedule dashboard-card ${calendarView === "Monthly" ? "is-monthly" : ""}`} id="calendar" aria-label={`${calendarView} task calendar`}>
                     <div className="tf-schedule-heading">
                       <div><p className="tf-kicker">TASK SCHEDULE</p><h2>{plannerTitle}</h2></div>
-                      <div className="tf-schedule-controls"><button type="button" onClick={() => { setCalendarView("Weekly"); setSelectedCalendarDay(today); setCalendarMonth(new Date()); }}>Today</button><button type="button" onClick={() => movePlanner(-1)} aria-label="Previous period">‹</button><button type="button" onClick={() => movePlanner(1)} aria-label="Next period">›</button></div>
+                      <div className="tf-schedule-controls"><button type="button" onClick={() => { setCalendarView("Weekly"); setSelectedCalendarDay(today); setCalendarMonth(dateFromKey(today)); }}>Today</button><button type="button" onClick={() => movePlanner(-1)} aria-label="Previous period">‹</button><button type="button" onClick={() => movePlanner(1)} aria-label="Next period">›</button></div>
                     </div>
                     <div className={`tf-planner-grid view-${calendarView.toLowerCase()}`}>
                       {calendarView !== "Monthly" && plannerDays.map((day) => (
                         <div className={`tf-planner-day ${day.key === today ? "is-today" : ""} ${day.key === selectedCalendarDay ? "is-selected" : ""}`} key={day.key}>
-                          <button className="tf-day-heading" type="button" onClick={() => setSelectedCalendarDay(day.key)}><span>{day.date.toLocaleDateString("en-US", { weekday: "short" })}</span><strong>{day.date.getDate()}</strong></button>
+                          <button className="tf-day-heading" type="button" onClick={() => setSelectedCalendarDay(day.key)}><span>{day.date.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" })}</span><strong>{day.date.getUTCDate()}</strong></button>
                           <div className="tf-day-events">
                             {day.tasks.length ? day.tasks.map((task) => (
                               <button type="button" key={task.id} className={`tf-event-card event-${getTaskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} onClick={() => void sendCommand(getTaskToggleCommand(task))} title={`${task.title} · ${task.priority} · ${task.status}`}>
@@ -734,7 +785,7 @@ export default function Page() {
                           </div>
                         </div>
                       ))}
-                      {calendarView === "Monthly" && <><div className="tf-month-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day}>{day}</span>)}</div>{plannerDays.map((day) => <div key={day.key} className={`tf-month-day ${day.inMonth ? "" : "outside"} ${day.key === today ? "is-today" : ""} ${day.key === selectedCalendarDay ? "is-selected" : ""}`} onClick={() => setSelectedCalendarDay(day.key)}><button type="button" onClick={() => setSelectedCalendarDay(day.key)}>{day.date.getDate()}</button>{day.tasks.map((task) => <button className={`tf-month-event event-${getTaskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" title={`${task.title}${task.time ? ` · ${formatTime(task.time)}` : ""}`} onClick={() => void sendCommand(getTaskToggleCommand(task))}><strong>{task.title}</strong><span>{task.time ? `${formatTime(task.time)} · ` : ""}{task.priority} · {task.status}</span></button>)}</div>)}</>}
+                      {calendarView === "Monthly" && <><div className="tf-month-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day}>{day}</span>)}</div>{plannerDays.map((day) => <div key={day.key} className={`tf-month-day ${day.inMonth ? "" : "outside"} ${day.key === today ? "is-today" : ""} ${day.key === selectedCalendarDay ? "is-selected" : ""}`} onClick={() => setSelectedCalendarDay(day.key)}><button type="button" onClick={() => setSelectedCalendarDay(day.key)}>{day.date.getUTCDate()}</button>{day.tasks.map((task) => <button className={`tf-month-event event-${getTaskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" title={`${task.title}${task.time ? ` · ${formatTime(task.time)}` : ""}`} onClick={() => void sendCommand(getTaskToggleCommand(task))}><strong>{task.title}</strong><span>{task.time ? `${formatTime(task.time)} · ` : ""}{task.priority} · {task.status}</span></button>)}</div>)}</>}
                     </div>
                     {taskStats?.datedTaskCount === 0 && <div className="tf-empty-calendar">No due dates yet. Add a due date to place a task on this calendar.</div>}
                   </section>

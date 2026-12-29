@@ -1,8 +1,9 @@
+
 import assert from "node:assert/strict";
 import test from "node:test";
 import { inspectMigration } from "../scripts/migration-schema.mjs";
 
-function createSchemaClient(ownerNullable, constraints = []) {
+function createSchemaClient(ownerNullable, constraints = [], extraColumns = []) {
   return {
     async query(sql) {
       if (sql.includes("FROM information_schema.columns")) {
@@ -16,6 +17,7 @@ function createSchemaClient(ownerNullable, constraints = []) {
               identity_generation: null,
               column_default: null,
             },
+            ...extraColumns,
           ],
         };
       }
@@ -78,4 +80,38 @@ test("requires lease and durable tool-effect schema for migration 011", async ()
     )
   );
   assert.ok(result.missing.includes("index agent_conversation_turns_expired_lease_idx"));
+});
+
+test("requires the task version column for delete confirmations in migration 012", async () => {
+  const missingColumn = await inspectMigration(
+    createSchemaClient(false),
+    "012_delete_confirmation_task_version.sql"
+  );
+
+  const existingColumn = await inspectMigration(
+    createSchemaClient(false, [], [
+      {
+        table_name: "task_delete_confirmations",
+        column_name: "expected_updated_at",
+        data_type: "timestamp with time zone",
+        is_nullable: "NO",
+        identity_generation: null,
+        column_default: null,
+      },
+    ]),
+    "012_delete_confirmation_task_version.sql"
+  );
+
+  assert.ok(
+    missingColumn.missing.includes(
+      "column task_delete_confirmations.expected_updated_at"
+    )
+  );
+
+  assert.equal(
+    existingColumn.missing.includes(
+      "column task_delete_confirmations.expected_updated_at"
+    ),
+    false
+  );
 });

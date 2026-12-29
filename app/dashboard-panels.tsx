@@ -118,7 +118,7 @@ export function AssistantPanel({
     <section className="chat-panel tf-chat" id="chat-assistant" aria-label="AI task assistant">
       <div className="chat-heading">
         <div className="agent-mark">A</div>
-        <div><h2>AI assistant</h2><p>Groq + PostgreSQL</p></div>
+        <div><h2>AI assistant</h2><p>Groq · OpenRouter fallback · PostgreSQL</p></div>
         <div className="chat-conversation-controls">
           <label className="visually-hidden" htmlFor="conversation-select">Conversation</label>
           <select

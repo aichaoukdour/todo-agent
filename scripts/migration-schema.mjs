@@ -273,7 +273,18 @@ const checks = {
       ),
     },
   },
+
+  "012_delete_confirmation_task_version.sql": {
+    columns: {
+      task_delete_confirmations: {
+        expected_updated_at: column("timestamp with time zone"),
+      },
+    },
+    constraints: [],
+    indexes: {},
+  },
 };
+
 
 function normalizeSql(value) {
   return value

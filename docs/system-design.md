@@ -2,7 +2,7 @@
 
 ## Overview
 
-Todo Agent is a Next.js modular monolith. The browser, API routes, authentication, and task logic run in one Next.js application. PostgreSQL stores users, sessions, accounts, tasks, delete confirmations, and assistant rate-limit counters. Groq runs assistant requests. Resend delivers verification and password-reset emails.
+Todo Agent is a Next.js modular monolith. The browser, API routes, authentication, and task logic run in one Next.js application. PostgreSQL stores users, sessions, accounts, tasks, delete confirmations, and assistant rate-limit counters. Groq is the primary LLM provider. lib/agent-provider.mjs handles fallback to OpenRouter for connection errors and HTTP 408, 429, or 5xx responses. Resend delivers verification and password-reset emails.
 
 ## Components
 
@@ -23,7 +23,9 @@ flowchart LR
     TaskModules[lib/tasks modules]
     Pool[PostgreSQL pool]
     DB[(PostgreSQL)]
+    Provider[lib/agent-provider.mjs]
     Groq[Groq API]
+    OpenRouter[OpenRouter API]
     Resend[Resend API]
 
     Browser --> AuthUI
@@ -43,7 +45,9 @@ flowchart LR
     BetterAuth --> Pool
     Pool --> DB
     AgentRoute --> Agent
-    Agent --> Groq
+    Agent --> Provider
+    Provider --> Groq
+    Provider --> OpenRouter
     Agent --> Tools
     Tools --> TaskModules
     TaskModules --> Pool
@@ -93,11 +97,11 @@ Dashboard totals and category counts come from `GET /api/tasks/stats`, which cal
 
 ## Assistant request
 
-1. The dashboard sends recent chat messages to `POST /api/agent`.
+1. The dashboard sends only the new user message to `POST /api/agent`; the server retrieves recent completed conversation history from PostgreSQL.
 2. `app/api/agent/route.ts` checks the session, validates the request body, and applies a 10-requests-per-minute per-user limit using an atomic PostgreSQL upsert.
-3. `lib/agent.ts` sends the conversation and tools to Groq.
-4. If Groq returns a tool call, `lib/tools.ts` validates its arguments and dispatches to task modules.
-5. Task modules use the repository and PostgreSQL. The agent sends tool results back to Groq and returns the final message.
+3. `lib/agent.ts` sends the conversation and tools through `lib/agent-provider.mjs`, which tries Groq first.
+4. If the selected provider returns a tool call, `lib/tools.ts` validates its arguments and dispatches to task modules.
+5. Task modules use the repository and PostgreSQL. The agent sends tool results back through the provider that completed the request, then returns the final message. If Groq fails with a connection error or HTTP 408, 429, or 5xx response, the provider layer retries through OpenRouter. Other errors are rethrown without fallback.
 
 Delete requests first create a confirmation token. The route only deletes after the browser submits that token; the database operation checks expiry and ownership in a transaction.
 
@@ -135,7 +139,7 @@ The reset request intentionally returns a generic success message. A server log 
 | `GET /api/auth/get-session 500` with a PostgreSQL error | Better Auth session lookup cannot reach PostgreSQL | Same database connection settings; a 500 here is not a user password failure |
 | `401` from `/api/tasks` or `/api/agent` | No valid Better Auth session cookie | Sign in and check `/api/auth/get-session` |
 | `POST /api/auth/request-password-reset 200` plus `Reset Password: User not found` | Reset endpoint worked, but email lookup found no matching user | Compare the exact submitted email with `SELECT email FROM "user";` |
-| `POST /api/agent 500` with `Request timed out` at `lib/agent.ts` | Groq request did not return in time | `GROQ_API_KEY`, `GROQ_MODEL`, network access, and Groq response availability |
+| `POST /api/agent` provider failure | Both the primary and fallback provider may have failed | Check `GROQ_API_KEY`, `GROQ_MODEL`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, network access, and provider availability |
 
 ## Main files
 
@@ -146,7 +150,7 @@ The reset request intentionally returns a generic success message. A server log 
 - `app/api/tasks/stats/route.ts` and `app/api/tasks/calendar/route.ts`: owner-scoped aggregations and date-range task retrieval.
 - `app/api/agent/route.ts`: authenticated assistant API and delete confirmation endpoint.
 - `lib/auth.ts`, `lib/auth-client.ts`, and `lib/session.ts`: auth setup, browser client, and server session lookup.
-- `lib/agent.ts`, `lib/agent-turn-lease.ts`, `lib/llm.ts`, and `lib/tools.ts`: Groq calls, turn ownership, and task tool dispatch.
+- `lib/agent.ts`, `lib/agent-provider.mjs`, `lib/agent-turn-lease.ts`, `lib/llm.ts`, and `lib/tools.ts`: provider orchestration and fallback, turn ownership, LLM clients, and task tool dispatch.
 - `lib/db.ts` and `lib/tasks/repository.ts`: PostgreSQL pool and task queries.
 - `db/migrations/005_add_owner_id_page_index.sql` and `006_agent_request_limits.sql`: task-page index and shared assistant rate-limit storage.
 - `db/migrations/008_require_task_owner.sql`: refuses unowned tasks and enforces non-null task ownership without guessing their account.

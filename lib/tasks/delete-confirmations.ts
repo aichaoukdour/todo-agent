@@ -1,3 +1,4 @@
+
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
@@ -13,23 +14,62 @@ export async function prepareDelete(
   client?: PoolClient
 ): Promise<DeleteConfirmation> {
   const token = randomUUID();
+
   const cleanupSql =
     `DELETE FROM task_delete_confirmations WHERE expires_at <= NOW()`;
+
   if (client) {
     await client.query(cleanupSql);
   } else {
     await getPool().query(cleanupSql);
   }
-  const insertSql =
-    `INSERT INTO task_delete_confirmations (
-       token, owner_id, task_id, expected_title, expires_at, conversation_id, turn_id
-     )
-     VALUES ($1, $2, $3, $4, NOW() + INTERVAL '5 minutes', $5, $6)`;
-  const values = [token, ownerId, task.id, task.title, conversationId, turnId];
-  if (client) {
-    await client.query(insertSql, values);
-  } else {
-    await getPool().query(insertSql, values);
+
+  const insertSql = `
+    WITH target AS MATERIALIZED (
+      SELECT id, title, updated_at
+      FROM tasks
+      WHERE id = $3
+        AND owner_id = $2
+        AND title = $4
+      FOR UPDATE
+    )
+    INSERT INTO task_delete_confirmations (
+      token,
+      owner_id,
+      task_id,
+      expected_title,
+      expected_updated_at,
+      expires_at,
+      conversation_id,
+      turn_id
+    )
+    SELECT
+      $1,
+      $2,
+      target.id,
+      target.title,
+      target.updated_at,
+      NOW() + INTERVAL '5 minutes',
+      $5,
+      $6
+    FROM target
+  `;
+
+  const values = [
+    token,
+    ownerId,
+    task.id,
+    task.title,
+    conversationId,
+    turnId,
+  ];
+
+  const result = client
+    ? await client.query(insertSql, values)
+    : await getPool().query(insertSql, values);
+
+  if (result.rowCount !== 1) {
+    throw new Error("Task changed before delete confirmation could be prepared.");
   }
 
   return { token, taskId: task.id, title: task.title };
@@ -41,8 +81,10 @@ export async function confirmDelete(
   token: string
 ): Promise<Pick<Task, "id" | "title"> | null> {
   const client = await getPool().connect();
+
   try {
     await client.query("BEGIN");
+
     const conversation = await client.query(
       `SELECT id
        FROM agent_conversations
@@ -50,10 +92,12 @@ export async function confirmDelete(
        FOR UPDATE`,
       [conversationId, ownerId]
     );
+
     if (conversation.rowCount !== 1) {
       await client.query("COMMIT");
       return null;
     }
+
     const pending = await client.query<{
       task_id: string;
       expected_title: string;
@@ -71,6 +115,7 @@ export async function confirmDelete(
        FOR UPDATE OF confirmation, turn`,
       [token, ownerId, conversationId]
     );
+
     const confirmation = pending.rows[0];
 
     if (!confirmation || confirmation.expires_at.getTime() < Date.now()) {
@@ -79,22 +124,33 @@ export async function confirmDelete(
          WHERE token = $1 AND owner_id = $2 AND conversation_id = $3`,
         [token, ownerId, conversationId]
       );
+
       await client.query("COMMIT");
       return null;
     }
 
-    // Match the title captured at confirmation time so a changed task cannot be deleted accidentally.
+    // Delete only if the task still matches the exact database version
+    // captured when the confirmation was prepared.
     const deleted = await client.query<{ id: string; title: string }>(
-      `DELETE FROM tasks
-       WHERE id = $1 AND title = $2 AND owner_id = $3
-       RETURNING id::text, title`,
-      [confirmation.task_id, confirmation.expected_title, ownerId]
+      `DELETE FROM tasks AS task
+       USING task_delete_confirmations AS confirmation
+       WHERE confirmation.token = $1
+         AND confirmation.owner_id = $2
+         AND confirmation.conversation_id = $3
+         AND task.id = confirmation.task_id
+         AND task.title = confirmation.expected_title
+         AND task.updated_at = confirmation.expected_updated_at
+         AND task.owner_id = $2
+       RETURNING task.id::text, task.title`,
+      [token, ownerId, conversationId]
     );
+
     await client.query(
       `DELETE FROM task_delete_confirmations
        WHERE token = $1 AND owner_id = $2 AND conversation_id = $3`,
       [token, ownerId, conversationId]
     );
+
     if (deleted.rows[0]) {
       await appendAgentEventInTransaction(
         client,
@@ -104,6 +160,7 @@ export async function confirmDelete(
         { role: "assistant", content: `Deleted "${deleted.rows[0].title}".` }
       );
     }
+
     await client.query("COMMIT");
     return deleted.rows[0] ?? null;
   } catch (error) {
@@ -120,8 +177,10 @@ export async function cancelDelete(
   token: string
 ): Promise<boolean> {
   const client = await getPool().connect();
+
   try {
     await client.query("BEGIN");
+
     const conversation = await client.query(
       `SELECT id
        FROM agent_conversations
@@ -129,10 +188,12 @@ export async function cancelDelete(
        FOR UPDATE`,
       [conversationId, ownerId]
     );
+
     if (conversation.rowCount !== 1) {
       await client.query("COMMIT");
       return false;
     }
+
     const pending = await client.query<{ turn_id: string; expires_at: Date }>(
       `SELECT confirmation.turn_id::text, confirmation.expires_at
        FROM task_delete_confirmations AS confirmation
@@ -145,13 +206,16 @@ export async function cancelDelete(
        FOR UPDATE OF confirmation, turn`,
       [token, ownerId, conversationId]
     );
+
     const confirmation = pending.rows[0];
+
     if (!confirmation || confirmation.expires_at.getTime() < Date.now()) {
       await client.query(
         `DELETE FROM task_delete_confirmations
          WHERE token = $1 AND owner_id = $2 AND conversation_id = $3`,
         [token, ownerId, conversationId]
       );
+
       await client.query("COMMIT");
       return false;
     }
@@ -161,6 +225,7 @@ export async function cancelDelete(
        WHERE token = $1 AND owner_id = $2 AND conversation_id = $3`,
       [token, ownerId, conversationId]
     );
+
     await appendAgentEventInTransaction(
       client,
       ownerId,
@@ -168,6 +233,7 @@ export async function cancelDelete(
       confirmation.turn_id,
       { role: "assistant", content: "Okay, I will keep the task." }
     );
+
     await client.query("COMMIT");
     return true;
   } catch (error) {

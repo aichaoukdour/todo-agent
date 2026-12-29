@@ -200,7 +200,6 @@ export async function POST(request: Request) {
 
       return NextResponse.json(result);
     } catch (error) {
-      console.error("[agent turn error]", error);
 
       await leaseHeartbeat?.stop();
 
@@ -277,7 +276,6 @@ export async function POST(request: Request) {
       await leaseHeartbeat?.stop();
     }
   } catch (error) {
-    console.error("[agent route error]", error);
 
     if (error instanceof ZodError) {
       return NextResponse.json(
