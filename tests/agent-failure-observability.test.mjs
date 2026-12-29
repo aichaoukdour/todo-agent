@@ -1,6 +1,8 @@
+
 import assert from "node:assert/strict";
 import test from "node:test";
 import { APIError, RateLimitError } from "groq-sdk";
+import { APIError as OpenAIAPIError } from "openai";
 import { getAgentFailureLogRecord } from "../lib/agent-failure-observability.mjs";
 
 test("classifies daily quota failures separately and records the turn ID", () => {
@@ -57,6 +59,29 @@ test("classifies other provider errors without logging their messages", () => {
     classification: "provider_error",
     turnId: "turn-456",
   });
+  assert.doesNotMatch(JSON.stringify(record), /Private/);
+});
+
+test("classifies OpenRouter API errors as provider failures", () => {
+  const error = new OpenAIAPIError(
+    502,
+    { error: { message: "Private OpenRouter response" } },
+    "Private request details",
+    new Headers()
+  );
+
+  error.provider = "openrouter";
+
+  const record = getAgentFailureLogRecord(error, "turn-openrouter");
+
+  assert.deepEqual(record, {
+    event: "agent.provider_failure",
+    provider: "openrouter",
+    providerStatus: 502,
+    classification: "provider_error",
+    turnId: "turn-openrouter",
+  });
+
   assert.doesNotMatch(JSON.stringify(record), /Private/);
 });
 
