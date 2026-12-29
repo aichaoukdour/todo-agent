@@ -1,13 +1,13 @@
 
 import "server-only";
 import type { ChatCompletionMessageParam } from "groq-sdk/resources/chat/completions";
-import { APIConnectionError } from "groq-sdk";
 import {
   getGroqClient,
   getModel,
   getOpenRouterClient,
   getOpenRouterModel,
 } from "./llm";
+import { createAgentCompletion } from "./agent-provider.mjs";
 import { runTaskTool, taskTools } from "./tools";
 import type { DeleteConfirmation } from "./tasks";
 import type { PersistedAgentEvent } from "./agent-conversations";
@@ -67,23 +67,6 @@ For every deletion, call request_delete_confirmation. This only prepares a confi
 Keep replies brief and clear. Do not invent tasks or task data.`;
 }
 
-function shouldFallbackToOpenRouter(error: unknown): boolean {
-  if (!error || typeof error !== "object") return false;
-
-  if (error instanceof APIConnectionError) return true;
-
-  const status =
-    "status" in error
-      ? (error as { status?: number }).status
-      : undefined;
-
-  return (
-    status === 408 ||
-    status === 429 ||
-    (typeof status === "number" && status >= 500)
-  );
-}
-
 export async function runAgent(
   ownerId: string,
   timeZone: string,
@@ -138,59 +121,26 @@ export async function runAgent(
       stream: false as const,
     };
 
-    let response;
-
-    try {
-      response = await getGroqClient().chat.completions.create(
-        { ...request, model: getModel() },
-        { signal }
-      );
-
-      console.info("[agent provider] Groq");
-    } catch (error) {
-      signal.throwIfAborted();
-
-      if (!shouldFallbackToOpenRouter(error)) {
-        throw error;
-      }
-
-      console.info(
-        "[agent provider] Groq failed; switching to OpenRouter",
-        {
-          status:
-            error && typeof error === "object" && "status" in error
-              ? error.status
-              : undefined,
-          model: getOpenRouterModel(),
-        }
-      );
-
-      try {
-        const openRouterRequest = {
+    const response = await createAgentCompletion({
+      groqRequest: {
+        ...request,
+        model: getModel(),
+      },
+      createOpenRouterRequest: (model) =>
+        ({
           ...request,
-          model: getOpenRouterModel(),
-        } as import("openai").default.Chat.Completions.ChatCompletionCreateParamsNonStreaming;
-
-        response = await getOpenRouterClient().chat.completions.create(
-          openRouterRequest,
-          { signal }
-        );
-
-        console.info("[agent provider] OpenRouter");
-      } catch (fallbackError) {
-        if (
-          fallbackError &&
-          typeof fallbackError === "object"
-        ) {
-          Object.defineProperty(fallbackError, "provider", {
-            value: "openrouter",
-            configurable: true,
-          });
-        }
-
-        throw fallbackError;
-      }
-    }
+          model,
+        }) as import("openai").default.Chat.Completions.ChatCompletionCreateParamsNonStreaming,
+      getGroqCompletion: (providerRequest, options) =>
+        getGroqClient().chat.completions.create(providerRequest, options),
+      getOpenRouterCompletion: (providerRequest, options) =>
+        getOpenRouterClient().chat.completions.create(
+          providerRequest,
+          options
+        ),
+      getOpenRouterModel,
+      signal,
+    });
 
     const rawAssistant = response.choices[0]?.message;
 
