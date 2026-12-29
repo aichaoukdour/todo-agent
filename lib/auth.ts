@@ -28,8 +28,14 @@ function getAuthBaseURL(): string {
     throw new Error("BETTER_AUTH_URL must be a valid absolute URL.");
   }
 
-  if (parsedURL.protocol !== "http:" && parsedURL.protocol !== "https:") {
-    throw new Error("BETTER_AUTH_URL must use HTTP or HTTPS.");
+  const isProduction = process.env.NODE_ENV === "production";
+
+  if (parsedURL.protocol !== "https:" && (isProduction || parsedURL.protocol !== "http:")) {
+    throw new Error(
+      isProduction
+        ? "BETTER_AUTH_URL must use HTTPS in production."
+        : "BETTER_AUTH_URL must use HTTP or HTTPS.",
+    );
   }
 
   return parsedURL.origin;
