@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  formatInterruptedAgentFailure,
   formatPartialTaskFailure,
   getCompletedTaskMutation,
   getStoredAgentFailureState,
+  shouldRefreshDashboardAfterAgentFailure,
 } from "../lib/agent-partial-completion.mjs";
 
 test("extracts successful add and update results, but not tool errors", () => {
@@ -50,6 +52,28 @@ test("uses the ordinary failure message when no task changes completed", () => {
   );
 });
 
+test("reports committed effects when recovering an interrupted turn", () => {
+  const message = formatInterruptedAgentFailure([
+    {
+      tool_name: "add_task",
+      result: {
+        result: { id: "21", title: "Review lease recovery" },
+      },
+    },
+  ]);
+
+  assert.match(message, /^Partial completion: 1 task change was saved/);
+  assert.match(message, /Review lease recovery/);
+  assert.match(message, /will not be automatically repeated/);
+});
+
+test("does not claim task changes when no committed effects exist", () => {
+  const message = formatInterruptedAgentFailure([]);
+
+  assert.match(message, /No committed task changes were found/);
+  assert.match(message, /will not be automatically repeated/);
+});
+
 test("detects a stored partial failure for the matching request", () => {
   assert.deepEqual(
     getStoredAgentFailureState(
@@ -82,6 +106,18 @@ test("does not signal a task refresh for an ordinary stored failure", () => {
       "Show tasks"
     ),
     { requestWasStored: true, hasPartialCompletion: false }
+  );
+});
+
+test("refreshes the dashboard for a lease-interrupted request", () => {
+  assert.equal(
+    shouldRefreshDashboardAfterAgentFailure(
+      null,
+      "request-lease-lost",
+      "Add a task",
+      "AGENT_TURN_INTERRUPTED"
+    ),
+    true
   );
 });
 

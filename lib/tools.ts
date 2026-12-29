@@ -19,6 +19,10 @@ import {
   type SortDirection,
   type DeleteConfirmation,
 } from "./tasks";
+import {
+  withAgentTurnToolEffect,
+  type AgentTurnLease,
+} from "./agent-turn-lease";
 
 const UpdateInput = z
   .object({ id: z.string().min(1), ...TaskPatch.shape })
@@ -134,7 +138,12 @@ export async function runTaskTool(
   timeZone: string,
   name: string,
   input: unknown,
-  conversation: { conversationId: string; turnId: string }
+  conversation: {
+    conversationId: string;
+    turnId: string;
+    lease: AgentTurnLease;
+    toolCallId: string;
+  }
 ): Promise<{
   result: unknown;
   confirmation?: DeleteConfirmation;
@@ -148,33 +157,77 @@ export async function runTaskTool(
       }
 
     case "add_task":
-      return { result: await addTask(ownerId, TaskInput.parse(input), timeZone) };
+      return withAgentTurnToolEffect(
+        ownerId,
+        conversation.conversationId,
+        conversation.turnId,
+        conversation.lease,
+        conversation.toolCallId,
+        name,
+        async (client) => ({
+          result: await addTask(
+            ownerId,
+            TaskInput.parse(input),
+            timeZone,
+            client
+          ),
+        })
+      );
 
     case "update_task": {
       const { id, ...patch } = UpdateInput.parse(input);
-      const task = await updateTask(ownerId, id, TaskPatch.parse(patch), timeZone);
-      return { result: task ? { updated: task } : { error: "Task not found" } };
+      return withAgentTurnToolEffect(
+        ownerId,
+        conversation.conversationId,
+        conversation.turnId,
+        conversation.lease,
+        conversation.toolCallId,
+        name,
+        async (client) => {
+          const task = await updateTask(
+            ownerId,
+            id,
+            TaskPatch.parse(patch),
+            timeZone,
+            client
+          );
+          return {
+            result: task ? { updated: task } : { error: "Task not found" },
+          };
+        }
+      );
     }
 
     case "request_delete_confirmation": {
       const { id } = DeleteInput.parse(input);
-      const task = await getTaskById(ownerId, id);
-      if (!task) return { result: { error: "Task not found" } };
-      const confirmation = await prepareDelete(
+      return withAgentTurnToolEffect(
         ownerId,
-        task,
         conversation.conversationId,
-        conversation.turnId
+        conversation.turnId,
+        conversation.lease,
+        conversation.toolCallId,
+        name,
+        async (client) => {
+          const task = await getTaskById(ownerId, id, client);
+          if (!task) return { result: { error: "Task not found" } };
+          const confirmation = await prepareDelete(
+            ownerId,
+            task,
+            conversation.conversationId,
+            conversation.turnId,
+            client
+          );
+          return {
+            result: {
+              confirmation_required: true,
+              task_id: task.id,
+              title: task.title,
+              instruction: "Wait for the user to confirm before deleting.",
+            },
+            confirmation,
+          };
+        }
       );
-      return {
-        result: {
-          confirmation_required: true,
-          task_id: task.id,
-          title: task.title,
-          instruction: "Wait for the user to confirm before deleting.",
-        },
-        confirmation,
-      };
     }
 
     case "sort_tasks": {

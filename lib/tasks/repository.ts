@@ -1,5 +1,6 @@
 import "server-only";
 import type { infer as Infer } from "zod";
+import type { PoolClient } from "pg";
 import { getPool } from "../db";
 import {
   TaskInput,
@@ -179,35 +180,44 @@ export async function getCalendarTasks(
   return result.rows.map(mapTaskRow);
 }
 
-export async function getTaskById(ownerId: string, taskId: string): Promise<Task | null> {
-  const result = await getPool().query<TaskRow>(
-    `SELECT ${taskColumns} FROM tasks WHERE id::text = $1 AND owner_id = $2 LIMIT 1`,
-    [taskId, ownerId]
-  );
+export async function getTaskById(
+  ownerId: string,
+  taskId: string,
+  client?: PoolClient
+): Promise<Task | null> {
+  const sql =
+    `SELECT ${taskColumns} FROM tasks WHERE id::text = $1 AND owner_id = $2 LIMIT 1`;
+  const values = [taskId, ownerId];
+  const result = client
+    ? await client.query<TaskRow>(sql, values)
+    : await getPool().query<TaskRow>(sql, values);
   return result.rows[0] ? mapTaskRow(result.rows[0]) : null;
 }
 
 export async function addTask(
   ownerId: string,
   input: Infer<typeof TaskInput>,
-  timeZone: string
+  timeZone: string,
+  client?: PoolClient
 ): Promise<Task> {
-  const result = await getPool().query<TaskRow>(
+  const sql =
     `INSERT INTO tasks (owner_id, title, priority, due, scheduled_time, status, tag, notes, completed_at)
      VALUES ($1, $2, $3, NULLIF($4, '')::date, NULLIF($5, '')::time, $6, $7, $8,
        CASE WHEN $6 = 'Done' THEN NOW() ELSE NULL END)
-     RETURNING ${taskColumns}`,
-    [
-      ownerId,
-      input.title,
-      input.priority ?? "Medium",
-      input.due || (input.time ? getCurrentDateInTimeZone(timeZone) : ""),
-      input.time ?? "",
-      input.status ?? "To do",
-      input.tag ?? "",
-      input.notes ?? "",
-    ]
-  );
+     RETURNING ${taskColumns}`;
+  const values = [
+    ownerId,
+    input.title,
+    input.priority ?? "Medium",
+    input.due || (input.time ? getCurrentDateInTimeZone(timeZone) : ""),
+    input.time ?? "",
+    input.status ?? "To do",
+    input.tag ?? "",
+    input.notes ?? "",
+  ];
+  const result = client
+    ? await client.query<TaskRow>(sql, values)
+    : await getPool().query<TaskRow>(sql, values);
   return mapTaskRow(result.rows[0]);
 }
 
@@ -215,7 +225,8 @@ export async function updateTask(
   ownerId: string,
   taskId: string,
   patch: Infer<typeof TaskPatch>,
-  timeZone: string
+  timeZone: string,
+  client?: PoolClient
 ): Promise<Task | null> {
   const assignments: string[] = [];
   const values: string[] = [];
@@ -256,12 +267,13 @@ export async function updateTask(
   assignments.push("updated_at = NOW()");
 
   values.push(taskId, ownerId);
-  const result = await getPool().query<TaskRow>(
+  const sql =
     `UPDATE tasks SET ${assignments.join(", ")}
      WHERE id::text = $${values.length - 1} AND owner_id = $${values.length}
-     RETURNING ${taskColumns}`,
-    values
-  );
+     RETURNING ${taskColumns}`;
+  const result = client
+    ? await client.query<TaskRow>(sql, values)
+    : await getPool().query<TaskRow>(sql, values);
   return result.rows[0] ? mapTaskRow(result.rows[0]) : null;
 }
 

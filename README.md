@@ -25,7 +25,7 @@ docker compose exec postgres pg_isready -U myuser -d mydatabase
 npm run db:migrate
 ```
 
-This applies the task, Better Auth, task ownership, scheduled-time, assistant rate-limit, persistent conversation, and agent request-idempotency migrations. Migration `008_require_task_owner.sql` refuses to enforce `NOT NULL` while any task is unowned; it never guesses which account owns existing data. If this happens, create and verify the correct account, inspect the unowned tasks, and use the bulk assignment command only if every unowned task belongs to that same account:
+This applies the task, Better Auth, task ownership, scheduled-time, assistant rate-limit, persistent conversation, request-idempotency, and agent-turn lease migrations. Before applying migration `011_agent_turn_leases.sql` in a deployment, stop and drain all older application workers; the migration marks their unfinished turns interrupted and warns that task changes may already have been saved. Do not replay those requests. Migration `008_require_task_owner.sql` refuses to enforce `NOT NULL` while any task is unowned; it never guesses which account owns existing data. If this happens, create and verify the correct account, inspect the unowned tasks, and use the bulk assignment command only if every unowned task belongs to that same account:
 
 ```bash
 npm run db:assign-legacy -- your-email@example.com --confirm-all-unowned
@@ -138,6 +138,7 @@ db/migrations/               SQL schema migrations
 db/migrations/008_require_task_owner.sql  Refuses unowned tasks and enforces task ownership
 db/migrations/009_agent_conversations.sql Persistent assistant conversation schema
 db/migrations/010_agent_turn_idempotency.sql Prevents replaying an existing agent request
+db/migrations/011_agent_turn_leases.sql Recovers stale turns without replaying tools
 scripts/migrate.mjs          Applies the SQL migrations
 scripts/assign-legacy-tasks.mjs  Assigns verified legacy task ownership explicitly
 scripts/import-csv.mjs       Imports dashboard CSV exports for a verified owner

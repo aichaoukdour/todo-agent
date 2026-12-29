@@ -8,6 +8,11 @@ import {
   persistAgentToolResult,
   type CompletedTaskMutation,
 } from "./agent-partial-completion.mjs";
+import {
+  AgentTurnLeaseLostError,
+  assertActiveAgentTurnLease,
+  type AgentTurnLease,
+} from "./agent-turn-lease";
 import { getGroqDevelopmentSimulationError } from "./groq-dev-simulation.mjs";
 import {
   getDateInTimeZone,
@@ -47,7 +52,9 @@ export async function runAgent(
   turnId: string,
   history: AgentMessage[],
   persistEvent: (event: PersistedAgentEvent) => Promise<void>,
-  onTaskMutation?: (mutation: CompletedTaskMutation) => void
+  onTaskMutation: ((mutation: CompletedTaskMutation) => void) | undefined,
+  lease: AgentTurnLease,
+  signal: AbortSignal
 ): Promise<AgentResult> {
   let taskSort: AgentResult["taskSort"];
   const today = getCurrentDateInTimeZone(timeZone);
@@ -73,6 +80,13 @@ export async function runAgent(
   const client = getGroqClient();
 
   for (let round = 0; round < 6; round += 1) {
+    signal.throwIfAborted();
+    await assertActiveAgentTurnLease(
+      ownerId,
+      conversationId,
+      turnId,
+      lease
+    );
     const response = await client.chat.completions.create({
       model: getModel(),
       messages,
@@ -81,7 +95,14 @@ export async function runAgent(
       parallel_tool_calls: false,
       max_completion_tokens: 1200,
       stream: false,
-    });
+    }, { signal });
+    signal.throwIfAborted();
+    await assertActiveAgentTurnLease(
+      ownerId,
+      conversationId,
+      turnId,
+      lease
+    );
 
     const assistant = response.choices[0]?.message;
     if (!assistant) throw new Error("The model returned an empty response");
@@ -90,6 +111,7 @@ export async function runAgent(
     if (!toolCalls.length) {
       const message =
         assistant.content?.trim() || "I could not form a response.";
+      signal.throwIfAborted();
       await persistEvent({ role: "assistant", content: message });
       return {
         message,
@@ -103,6 +125,7 @@ export async function runAgent(
       tool_calls: toolCalls,
     } satisfies Extract<ChatCompletionMessageParam, { role: "assistant" }>;
     messages.push(assistantMessage);
+    signal.throwIfAborted();
     await persistEvent(assistantMessage);
 
     for (const toolCall of toolCalls) {
@@ -112,15 +135,32 @@ export async function runAgent(
         taskSort?: AgentResult["taskSort"];
       };
       try {
+        signal.throwIfAborted();
+        await assertActiveAgentTurnLease(
+          ownerId,
+          conversationId,
+          turnId,
+          lease
+        );
+        signal.throwIfAborted();
         const args = JSON.parse(toolCall.function.arguments || "{}");
         result = await runTaskTool(
           ownerId,
           timeZone,
           toolCall.function.name,
           args,
-          { conversationId, turnId }
+          {
+            conversationId,
+            turnId,
+            lease,
+            toolCallId: toolCall.id,
+          }
         );
+        signal.throwIfAborted();
       } catch (error) {
+        if (signal.aborted || error instanceof AgentTurnLeaseLostError) {
+          throw error;
+        }
         result = {
           result: {
             error: error instanceof Error ? error.message : "Invalid tool input",
@@ -128,6 +168,7 @@ export async function runAgent(
         };
       }
 
+      signal.throwIfAborted();
       const toolMessage = await persistAgentToolResult(
         toolCall.id,
         toolCall.function.name,
@@ -139,6 +180,7 @@ export async function runAgent(
 
       if (result.confirmation) {
         const message = `Please confirm deleting "${result.confirmation.title}".`;
+        signal.throwIfAborted();
         await persistEvent({ role: "assistant", content: message });
         return {
           message,

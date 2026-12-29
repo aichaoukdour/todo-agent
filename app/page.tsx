@@ -4,7 +4,10 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { AuthPanel } from "./auth-panel";
 import { ProfileMenu } from "./profile-menu";
 import { getAgentErrorMessage } from "../lib/agent-error-messages.mjs";
-import { getStoredAgentFailureState } from "../lib/agent-partial-completion.mjs";
+import {
+  getStoredAgentFailureState,
+  shouldRefreshDashboardAfterAgentFailure,
+} from "../lib/agent-partial-completion.mjs";
 import { authClient } from "../lib/auth-client";
 import { AssistantPanel, TaskListPanel } from "./dashboard-panels";
 import {
@@ -324,7 +327,7 @@ export default function Page() {
     setError("");
     let conversationId = selectedConversationId;
     let requestId: string | undefined;
-    let responseStatus: number | null = null;
+    let responseCode: string | undefined;
 
     try {
       if (!conversationId) {
@@ -371,7 +374,7 @@ export default function Page() {
         requestStatus?: "in_progress" | "completed" | "failed";
         code?: string;
       };
-      responseStatus = response.status;
+      responseCode = result.code;
       if (!response.ok) {
         if (result.requestStatus === "completed") {
           pendingAgentRequestRef.current = null;
@@ -392,10 +395,22 @@ export default function Page() {
       const storedMessages = conversationId
         ? await loadConversation(conversationId)
         : null;
-      const { requestWasStored, hasPartialCompletion } =
-        getStoredAgentFailureState(storedMessages, requestId, content);
-      if (hasPartialCompletion) await refreshDashboard();
-      if (!requestWasStored || responseStatus === 409) {
+      const { requestWasStored } = getStoredAgentFailureState(
+        storedMessages,
+        requestId,
+        content
+      );
+      if (
+        shouldRefreshDashboardAfterAgentFailure(
+          storedMessages,
+          requestId,
+          content,
+          responseCode
+        )
+      ) {
+        await refreshDashboard();
+      }
+      if (!requestWasStored) {
         setMessages((current) => [
           ...current,
           {

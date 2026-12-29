@@ -40,3 +40,15 @@ test("keeps safe route messages for non-provider client errors", () => {
     "This request was already completed."
   );
 });
+
+test("explains an interrupted turn without suggesting it will be replayed", () => {
+  const message = getAgentErrorMessage(
+    409,
+    "AGENT_TURN_INTERRUPTED",
+    "Internal recovery detail"
+  );
+
+  assert.match(message, /request was interrupted/);
+  assert.match(message, /Task changes may already have been saved/);
+  assert.doesNotMatch(message, /Internal recovery detail/);
+});

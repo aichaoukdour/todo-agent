@@ -242,6 +242,37 @@ const checks = {
       ),
     },
   },
+  "011_agent_turn_leases.sql": {
+    columns: {
+      agent_conversation_turns: {
+        lease_token: column("uuid", { nullable: true }),
+        lease_epoch: column("bigint", { default: "0" }),
+        lease_expires_at: column("timestamp with time zone", { nullable: true }),
+        lease_heartbeat_at: column("timestamp with time zone", { nullable: true }),
+        failure_code: column("text", { nullable: true }),
+      },
+      agent_turn_tool_effects: {
+        turn_id: column("bigint"),
+        tool_call_id: column("text"),
+        tool_name: column("text"),
+        result: column("jsonb"),
+        created_at: column("timestamp with time zone", { default: "now()" }),
+      },
+    },
+    constraints: [
+      ["agent_conversation_turns", "agent_conversation_turns_lease_epoch_check", "CHECK (lease_epoch >= 0)"],
+      ["agent_conversation_turns", "agent_conversation_turns_lease_state_check", "CHECK (status <> 'in_progress'::text OR lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)"],
+      ["agent_turn_tool_effects", "agent_turn_tool_effects_pkey", "PRIMARY KEY (turn_id, tool_call_id)"],
+      ["agent_turn_tool_effects", "agent_turn_tool_effects_turn_id_fkey", "FOREIGN KEY (turn_id) REFERENCES agent_conversation_turns(id) ON DELETE CASCADE"],
+    ],
+    indexes: {
+      agent_conversation_turns_expired_lease_idx: index(
+        "agent_conversation_turns",
+        ["conversation_id", "lease_expires_at"],
+        { predicate: "status = 'in_progress'::text" }
+      ),
+    },
+  },
 };
 
 function normalizeSql(value) {

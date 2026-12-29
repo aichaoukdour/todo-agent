@@ -1,5 +1,6 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
 import { appendAgentEventInTransaction } from "../agent-conversations";
 import { getPool } from "../db";
 import type { DeleteConfirmation, Task } from "./model";
@@ -8,21 +9,28 @@ export async function prepareDelete(
   ownerId: string,
   task: Pick<Task, "id" | "title">,
   conversationId: string,
-  turnId: string
+  turnId: string,
+  client?: PoolClient
 ): Promise<DeleteConfirmation> {
   const token = randomUUID();
-  const pool = getPool();
-
-  await pool.query(
-    `DELETE FROM task_delete_confirmations WHERE expires_at <= NOW()`
-  );
-  await pool.query(
+  const cleanupSql =
+    `DELETE FROM task_delete_confirmations WHERE expires_at <= NOW()`;
+  if (client) {
+    await client.query(cleanupSql);
+  } else {
+    await getPool().query(cleanupSql);
+  }
+  const insertSql =
     `INSERT INTO task_delete_confirmations (
        token, owner_id, task_id, expected_title, expires_at, conversation_id, turn_id
      )
-     VALUES ($1, $2, $3, $4, NOW() + INTERVAL '5 minutes', $5, $6)`,
-    [token, ownerId, task.id, task.title, conversationId, turnId]
-  );
+     VALUES ($1, $2, $3, $4, NOW() + INTERVAL '5 minutes', $5, $6)`;
+  const values = [token, ownerId, task.id, task.title, conversationId, turnId];
+  if (client) {
+    await client.query(insertSql, values);
+  } else {
+    await getPool().query(insertSql, values);
+  }
 
   return { token, taskId: task.id, title: task.title };
 }
@@ -35,6 +43,17 @@ export async function confirmDelete(
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
+    const conversation = await client.query(
+      `SELECT id
+       FROM agent_conversations
+       WHERE id = $1 AND owner_id = $2
+       FOR UPDATE`,
+      [conversationId, ownerId]
+    );
+    if (conversation.rowCount !== 1) {
+      await client.query("COMMIT");
+      return null;
+    }
     const pending = await client.query<{
       task_id: string;
       expected_title: string;
@@ -42,9 +61,14 @@ export async function confirmDelete(
       turn_id: string;
     }>(
       `SELECT task_id::text, expected_title, expires_at, turn_id::text
-       FROM task_delete_confirmations
-       WHERE token = $1 AND owner_id = $2 AND conversation_id = $3
-       FOR UPDATE`,
+       FROM task_delete_confirmations AS confirmation
+       JOIN agent_conversation_turns AS turn
+         ON turn.id = confirmation.turn_id
+       WHERE confirmation.token = $1
+         AND confirmation.owner_id = $2
+         AND confirmation.conversation_id = $3
+         AND turn.status = 'completed'
+       FOR UPDATE OF confirmation, turn`,
       [token, ownerId, conversationId]
     );
     const confirmation = pending.rows[0];
@@ -98,11 +122,27 @@ export async function cancelDelete(
   const client = await getPool().connect();
   try {
     await client.query("BEGIN");
-    const pending = await client.query<{ turn_id: string; expires_at: Date }>(
-      `SELECT turn_id::text, expires_at
-       FROM task_delete_confirmations
-       WHERE token = $1 AND owner_id = $2 AND conversation_id = $3
+    const conversation = await client.query(
+      `SELECT id
+       FROM agent_conversations
+       WHERE id = $1 AND owner_id = $2
        FOR UPDATE`,
+      [conversationId, ownerId]
+    );
+    if (conversation.rowCount !== 1) {
+      await client.query("COMMIT");
+      return false;
+    }
+    const pending = await client.query<{ turn_id: string; expires_at: Date }>(
+      `SELECT confirmation.turn_id::text, confirmation.expires_at
+       FROM task_delete_confirmations AS confirmation
+       JOIN agent_conversation_turns AS turn
+         ON turn.id = confirmation.turn_id
+       WHERE confirmation.token = $1
+         AND confirmation.owner_id = $2
+         AND confirmation.conversation_id = $3
+         AND turn.status = 'completed'
+       FOR UPDATE OF confirmation, turn`,
       [token, ownerId, conversationId]
     );
     const confirmation = pending.rows[0];

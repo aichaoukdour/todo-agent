@@ -115,6 +115,8 @@ The reset request intentionally returns a generic success message. A server log 
 - `tasks_owner_id_page_idx` supports owner-filtered task page retrieval.
 - The task-list, stats, and calendar repository operations always filter by the authenticated owner ID.
 - `agent_request_limits` stores per-user assistant request windows; requests beyond 10 per minute receive HTTP 429 with `Retry-After`.
+- Agent turns use PostgreSQL leases renewed during model calls. Transactions that need both conversation and turn locks acquire them in that order. Lease renewal rejects expired tokens; the next request recovers an expired turn as failed and increments its fencing epoch rather than assigning a new worker to it. Task mutations and their tool-call receipts commit in one fenced transaction, allowing the interrupted turn to report known partial completion without replaying a mutation.
+- Before applying `011_agent_turn_leases.sql`, stop and drain older application workers. Existing in-progress turns are marked interrupted with a warning that changes may already have been saved.
 - `getTaskById(ownerId, taskId)` filters by both task ID and owner ID; delete confirmation uses this query instead of loading every task first.
 - `lib/auth.ts` configures Better Auth with that pool, email/password login, database sessions, and the Resend reset callback. Each user has a validated IANA `timezone` field that is returned in the authenticated session; new registrations use the browser timezone or default to `Africa/Casablanca`.
 - `lib/application-timezone.mjs` calculates local calendar dates and day offsets from each authenticated user's timezone. The assistant, due-today aggregation, and time-only task scheduling all use that same user timezone.
@@ -144,7 +146,8 @@ The reset request intentionally returns a generic success message. A server log 
 - `app/api/tasks/stats/route.ts` and `app/api/tasks/calendar/route.ts`: owner-scoped aggregations and date-range task retrieval.
 - `app/api/agent/route.ts`: authenticated assistant API and delete confirmation endpoint.
 - `lib/auth.ts`, `lib/auth-client.ts`, and `lib/session.ts`: auth setup, browser client, and server session lookup.
-- `lib/agent.ts`, `lib/llm.ts`, and `lib/tools.ts`: Groq calls and task tool dispatch.
+- `lib/agent.ts`, `lib/agent-turn-lease.ts`, `lib/llm.ts`, and `lib/tools.ts`: Groq calls, turn ownership, and task tool dispatch.
 - `lib/db.ts` and `lib/tasks/repository.ts`: PostgreSQL pool and task queries.
 - `db/migrations/005_add_owner_id_page_index.sql` and `006_agent_request_limits.sql`: task-page index and shared assistant rate-limit storage.
 - `db/migrations/008_require_task_owner.sql`: refuses unowned tasks and enforces non-null task ownership without guessing their account.
+- `db/migrations/011_agent_turn_leases.sql`: adds turn leases and durable tool-effect receipts for safe stale-turn recovery.

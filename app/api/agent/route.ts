@@ -14,7 +14,14 @@ import {
 import { agentRequestBodySchema } from "../../../lib/agent-request.mjs";
 import {
   type CompletedTaskMutation,
+  getCommittedTaskMutations,
 } from "../../../lib/agent-partial-completion.mjs";
+import {
+  AgentTurnLeaseLostError,
+  getCommittedAgentToolEffects,
+  startAgentTurnLeaseHeartbeat,
+  type AgentTurnLease,
+} from "../../../lib/agent-turn-lease";
 import {
   getAgentFailureOutcome,
   persistAgentFailure,
@@ -90,6 +97,10 @@ export async function POST(request: Request) {
     }
 
     const completedTaskMutations: CompletedTaskMutation[] = [];
+    let currentLease: AgentTurnLease | undefined;
+    let leaseHeartbeat:
+      | Awaited<ReturnType<typeof startAgentTurnLeaseHeartbeat>>
+      | undefined;
     try {
       const turn = await startAgentTurn(
         user.id,
@@ -120,6 +131,17 @@ export async function POST(request: Request) {
       }
       const currentTurnId = turn.turnId;
       turnId = currentTurnId;
+      const turnLease = turn.lease;
+      if (!turnLease) throw new Error("The agent turn lease was not created.");
+      currentLease = turnLease;
+      const controller = new AbortController();
+      leaseHeartbeat = await startAgentTurnLeaseHeartbeat(
+        user.id,
+        body.conversationId,
+        currentTurnId,
+        turnLease,
+        controller
+      );
       const history = await getRecentAgentHistory(
         user.id,
         body.conversationId,
@@ -132,28 +154,72 @@ export async function POST(request: Request) {
         currentTurnId,
         history,
         (event) =>
-          appendAgentEvent(user.id, body.conversationId, currentTurnId, event),
-        (mutation) => completedTaskMutations.push(mutation)
+          appendAgentEvent(
+            user.id,
+            body.conversationId,
+            currentTurnId,
+            event,
+            turnLease
+          ),
+        (mutation) => completedTaskMutations.push(mutation),
+        turnLease,
+        controller.signal
       );
+      await leaseHeartbeat.stop();
+      leaseHeartbeat.assertHealthy();
       await finishAgentTurn(
         user.id,
         body.conversationId,
         currentTurnId,
-        "completed"
+        "completed",
+        turnLease
       );
       return NextResponse.json(result);
     } catch (error) {
+      await leaseHeartbeat?.stop();
+      if (
+        error instanceof AgentTurnLeaseLostError ||
+        leaseHeartbeat?.failure instanceof AgentTurnLeaseLostError
+      ) {
+        logAgentFailure(error, turnId);
+        failureLogged = true;
+        return NextResponse.json(
+          {
+            error:
+              "This agent request was interrupted. Task changes may already have been saved; check your tasks before trying again.",
+            code: "AGENT_TURN_INTERRUPTED",
+          },
+          { status: 409 }
+        );
+      }
       logAgentFailure(error, turnId);
       failureLogged = true;
-      const outcome = getAgentFailureOutcome(error, completedTaskMutations);
+      let persistedMutations: CompletedTaskMutation[] = [];
+      if (turnId) {
+        const effects = await getCommittedAgentToolEffects(turnId);
+        persistedMutations = getCommittedTaskMutations(effects);
+      }
+      const mutations =
+        persistedMutations.length > 0
+          ? persistedMutations
+          : completedTaskMutations;
+      const outcome = getAgentFailureOutcome(error, mutations);
       try {
-        await persistAgentFailure(outcome, turnId, (failedTurnId, message) =>
-          failAgentTurn(
-            user.id,
-            body.conversationId,
-            failedTurnId,
-            message
-          )
+        await persistAgentFailure(
+          outcome,
+          turnId,
+          (failedTurnId, message) => {
+            if (!currentLease) {
+              throw new Error("The agent turn lease is unavailable.");
+            }
+            return failAgentTurn(
+              user.id,
+              body.conversationId,
+              failedTurnId,
+              message,
+              currentLease
+            );
+          }
         );
       } catch (persistenceError) {
         logAgentFailure(persistenceError, turnId);
@@ -170,6 +236,8 @@ export async function POST(request: Request) {
         status: outcome.status,
         headers: outcome.headers,
       });
+    } finally {
+      await leaseHeartbeat?.stop();
     }
   } catch (error) {
     if (error instanceof ZodError) {
