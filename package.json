@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test",
+    "test": "node --experimental-strip-types --test",
     "test:integration": "node --test tests/postgres.integration.mjs",
     "db:migrate": "node scripts/migrate.mjs",
     "db:assign-legacy": "node scripts/assign-legacy-tasks.mjs",

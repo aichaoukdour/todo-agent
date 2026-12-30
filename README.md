@@ -139,6 +139,7 @@ db/migrations/008_require_task_owner.sql  Refuses unowned tasks and enforces tas
 db/migrations/009_agent_conversations.sql Persistent assistant conversation schema
 db/migrations/010_agent_turn_idempotency.sql Prevents replaying an existing agent request
 db/migrations/011_agent_turn_leases.sql Recovers stale turns without replaying tools
+db/migrations/012_delete_confirmation_task_version.sql  Prevents deleting tasks changed after confirmation
 scripts/migrate.mjs          Applies the SQL migrations
 scripts/assign-legacy-tasks.mjs  Assigns verified legacy task ownership explicitly
 scripts/import-csv.mjs       Imports dashboard CSV exports for a verified owner

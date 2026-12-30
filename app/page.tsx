@@ -63,7 +63,9 @@ export default function Page() {
   const sessionUserId = session?.user.id;
   const accountTimeZone =
     session?.user.timezone ?? DEFAULT_APPLICATION_TIME_ZONE;
-  const accountToday = getCurrentDateInTimeZone(accountTimeZone);
+  const [accountToday, setAccountToday] = useState(() =>
+    getCurrentDateInTimeZone(accountTimeZone)
+  );
   const [tasks, setTasks] = useState<Task[]>([]);
   const [calendarTasks, setCalendarTasks] = useState<Task[]>([]);
   const [taskStats, setTaskStats] = useState<TaskStats | null>(null);
@@ -109,8 +111,15 @@ export default function Page() {
     if (!sessionUserId) return;
 
     const today = getCurrentDateInTimeZone(accountTimeZone);
+    setAccountToday(today);
     setCalendarMonth(dateFromKey(today));
     setSelectedCalendarDay(today);
+
+    const interval = window.setInterval(() => {
+      setAccountToday(getCurrentDateInTimeZone(accountTimeZone));
+    }, 60_000);
+
+    return () => window.clearInterval(interval);
   }, [sessionUserId, accountTimeZone]);
 
   const loadTasks = useCallback(async (append = false) => {
@@ -601,6 +610,7 @@ export default function Page() {
     const selected = dateFromKey(selectedCalendarDay);
 
     if (calendarView === "Monthly") {
+      selected.setUTCDate(1);
       selected.setUTCMonth(selected.getUTCMonth() + amount);
     } else {
       const daysToMove = amount * (calendarView === "Weekly" ? 7 : 1);
