@@ -228,3 +228,11 @@ export function buildPlanner(
     };
   });
 }
+
+export function escapeCsvCell(value: string) {
+  const safeValue = /^[\t\r\n ]*[=+\-@]/.test(value)
+    ? `'${value}`
+    : value;
+
+  return `"${safeValue.replaceAll('"', '""')}"`;
+}

@@ -17,6 +17,7 @@ import { AssistantPanel, TaskListPanel } from "./dashboard-panels";
 import {
   buildCalendarDays,
   buildPlanner,
+  escapeCsvCell,
   formatDate,
   formatTime,
   getCalendarRange,
@@ -609,8 +610,9 @@ export default function Page() {
         task.tag,
         task.notes,
       ]);
+
       const csv = [headers, ...rows]
-        .map((row) => row.map((value) => `"${value.replaceAll('"', '""')}"`).join(","))
+        .map((row) => row.map(escapeCsvCell).join(","))
         .join("\r\n");
       const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
       const link = document.createElement("a");
