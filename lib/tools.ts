@@ -26,7 +26,11 @@ import {
 
 const UpdateInput = z
   .object({ id: z.string().min(1), ...TaskPatch.shape })
-  .strict();
+  .strict()
+  .refine(
+    (input) => Object.keys(input).some((key) => key !== "id"),
+    "Provide at least one field to update."
+  );
 const ListInput = z
   .object({
     cursor: z.string().regex(/^(0|[1-9]\d*)$/).nullable().optional(),

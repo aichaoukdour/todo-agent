@@ -1,7 +1,13 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getTasks, taskSortFields } from "../../../lib/tasks";
 import { getSessionUser } from "../../../lib/session";
+import {
+  addTask,
+  getTasks,
+  taskSortFields,
+} from "../../../lib/tasks";
+import { CreateTaskBody } from "../../../lib/tasks/api-validation";
+
 
 export const dynamic = "force-dynamic";
 
@@ -43,6 +49,35 @@ export async function GET(request: Request) {
     console.error(error);
     return NextResponse.json(
       { error: "Could not load tasks. Please try again." },
+      { status: 500 }
+    );
+  }
+}
+export async function POST(request: Request) {
+  try {
+    const user = await getSessionUser();
+    if (!user) {
+      return NextResponse.json(
+        { error: "Sign in to create a task." },
+        { status: 401 }
+      );
+    }
+
+    const body = CreateTaskBody.parse(await request.json());
+    const task = await addTask(user.id, body, user.timezone);
+
+    return NextResponse.json(task, { status: 201 });
+  } catch (error) {
+    if (error instanceof z.ZodError || error instanceof SyntaxError) {
+      return NextResponse.json(
+        { error: "Invalid task details." },
+        { status: 400 }
+      );
+    }
+
+    console.error(error);
+    return NextResponse.json(
+      { error: "Could not create task. Please try again." },
       { status: 500 }
     );
   }

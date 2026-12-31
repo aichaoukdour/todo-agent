@@ -17,11 +17,11 @@ import { AssistantPanel, TaskListPanel } from "./dashboard-panels";
 import {
   buildCalendarDays,
   buildPlanner,
+  escapeCsvCell,
   formatDate,
   formatTime,
   getCalendarRange,
   getTaskColorIndex,
-  getTaskToggleCommand,
   groupTasksByDate,
   localDateKey,
   sortTasksForDisplay,
@@ -81,12 +81,24 @@ export default function Page() {
   const [selectedConversationId, setSelectedConversationId] = useState("");
   const [conversationsLoading, setConversationsLoading] = useState(false);
   const [draft, setDraft] = useState("");
+  const [editDraft, setEditDraft] = useState({
+    title: "",
+    priority: "Medium" as Task["priority"],
+    due: "",
+    time: "",
+    status: "To do" as Task["status"],
+    tag: "",
+    notes: "",
+  });
+  const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const taskUpdateLockRef = useRef(false);
   const [agentBusy, setAgentBusy] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("");
   const [calendarMonth, setCalendarMonth] = useState(() =>
     dateFromKey(accountToday)
   );
+  const [taskUpdatingId, setTaskUpdatingId] = useState<string | null>(null);
   const [selectedCalendarDay, setSelectedCalendarDay] = useState(accountToday);
   const [calendarView, setCalendarView] = useState<"Daily" | "Weekly" | "Monthly">("Weekly");
   const [showTasksPanel, setShowTasksPanel] = useState(false);
@@ -325,6 +337,86 @@ export default function Page() {
     await Promise.all([loadTasks(), loadStats(), loadCalendar()]);
   }, [loadCalendar, loadStats, loadTasks]);
 
+  function openTaskEditor(task: Task) {
+    setEditDraft({
+      title: task.title,
+      priority: task.priority,
+      due: task.due,
+      time: task.time,
+      status: task.status,
+      tag: task.tag,
+      notes: task.notes,
+    });
+
+    setEditingTask(task);
+  }
+
+  async function toggleTask(task: Task) {
+    if (taskUpdateLockRef.current) return;
+
+    taskUpdateLockRef.current = true;
+    setTaskUpdatingId(task.id);
+    setError("");
+
+    try {
+      const response = await fetch(`/api/tasks/${task.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          status: task.status === "Done" ? "To do" : "Done",
+        }),
+      });
+
+      const result = (await response.json()) as { error?: string };
+
+      if (!response.ok) {
+        throw new Error(result.error ?? "Could not update task.");
+      }
+
+      await refreshDashboard();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Could not update task."
+      );
+    } finally {
+      taskUpdateLockRef.current = false;
+      setTaskUpdatingId(null);
+    }
+  }
+
+  async function saveTaskEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (!editingTask || taskUpdateLockRef.current) return;
+
+    taskUpdateLockRef.current = true;
+    setTaskUpdatingId(editingTask.id);
+    setError("");
+
+    try {
+      const response = await fetch(`/api/tasks/${editingTask.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(editDraft),
+      });
+
+      const result = (await response.json()) as { error?: string };
+
+      if (!response.ok) {
+        throw new Error(result.error ?? "Could not update task.");
+      }
+
+      setEditingTask(null);
+      await refreshDashboard();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Could not update task."
+      );
+    } finally {
+      taskUpdateLockRef.current = false;
+      setTaskUpdatingId(null);
+    }
+  }
   useEffect(() => {
     const log = chatLogRef.current;
     if (log) log.scrollTop = log.scrollHeight;
@@ -385,7 +477,7 @@ export default function Page() {
       );
       requestId =
         pendingRequest?.conversationId === conversationId &&
-        pendingRequest.content === content
+          pendingRequest.content === content
           ? pendingRequest.requestId
           : unresolvedTurn?.requestId ?? crypto.randomUUID();
       pendingAgentRequestRef.current = {
@@ -578,8 +670,9 @@ export default function Page() {
         task.tag,
         task.notes,
       ]);
+
       const csv = [headers, ...rows]
-        .map((row) => row.map((value) => `"${value.replaceAll('"', '""')}"`).join(","))
+        .map((row) => row.map(escapeCsvCell).join(","))
         .join("\r\n");
       const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
       const link = document.createElement("a");
@@ -660,10 +753,10 @@ export default function Page() {
     calendarTasksByDate
   );
   const plannerTitle = calendarView === "Daily"
-    ? selectedDate.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric" , timeZone: "UTC"})
+    ? selectedDate.toLocaleDateString("en-US", { weekday: "long", month: "long", day: "numeric", year: "numeric", timeZone: "UTC" })
     : calendarView === "Weekly"
-      ? `${plannerDays[0]?.date.toLocaleDateString("en-US", { month: "short", day: "numeric" , timeZone: "UTC"})} – ${plannerDays[6]?.date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" , timeZone: "UTC"})}`
-      : selectedDate.toLocaleDateString("en-US", { month: "long", year: "numeric" , timeZone: "UTC"});
+      ? `${plannerDays[0]?.date.toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })} – ${plannerDays[6]?.date.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" })}`
+      : selectedDate.toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
 
   if (sessionPending) {
     return <main className="auth-screen"><p role="status">Checking your session…</p></main>;
@@ -707,6 +800,126 @@ export default function Page() {
           </header>
 
           <main className="dashboard-main tf-dashboard" id="dashboard-top">
+            {editingTask && (
+              <section className="dashboard-card tf-edit-card" aria-labelledby="edit-task-title">
+                <div className="tf-section-heading">
+                  <div>
+                    <p className="tf-kicker">TASK MANAGEMENT</p>
+                    <h2 id="edit-task-title">Edit task</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="tf-icon-button"
+                    onClick={() => setEditingTask(null)}
+                    disabled={taskUpdatingId !== null}
+                  >
+                    Cancel
+                  </button>
+                </div>
+
+                <form onSubmit={saveTaskEdit} className="tf-edit-form">
+                  <label>
+                    Task title
+                    <input
+                      value={editDraft.title}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({ ...current, title: event.target.value }))
+                      }
+                      required
+                      maxLength={200}
+                    />
+                  </label>
+
+                  <label>
+                    Priority
+                    <select
+                      value={editDraft.priority}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({
+                          ...current,
+                          priority: event.target.value as Task["priority"],
+                        }))
+                      }
+                    >
+                      {["Urgent", "High", "Medium", "Low"].map((priority) => (
+                        <option key={priority} value={priority}>{priority}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label>
+                    Due date
+                    <input
+                      type="date"
+                      value={editDraft.due}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({ ...current, due: event.target.value }))
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    Time
+                    <input
+                      type="time"
+                      value={editDraft.time}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({ ...current, time: event.target.value }))
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    Status
+                    <select
+                      value={editDraft.status}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({
+                          ...current,
+                          status: event.target.value as Task["status"],
+                        }))
+                      }
+                    >
+                      {["To do", "In progress", "Done"].map((status) => (
+                        <option key={status} value={status}>{status}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label>
+                    Category
+                    <input
+                      value={editDraft.tag}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({ ...current, tag: event.target.value }))
+                      }
+                      maxLength={100}
+                    />
+                  </label>
+
+                  <label className="tf-edit-notes">
+                    Notes
+                    <textarea
+                      value={editDraft.notes}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({ ...current, notes: event.target.value }))
+                      }
+                      rows={3}
+                      maxLength={2000}
+                    />
+                  </label>
+
+                  <div className="tf-edit-actions">
+                    <button type="button" onClick={() => setEditingTask(null)} disabled={taskUpdatingId !== null}>
+                      Cancel
+                    </button>
+                    <button type="submit" disabled={taskUpdatingId !== null || !editDraft.title.trim()}>
+                      {taskUpdatingId === editingTask.id ? "Saving…" : "Save changes"}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            )}
             <section className="tf-heading-row">
               <div>
                 <p className="tf-kicker">YOUR PRODUCTIVITY SPACE</p>
@@ -763,7 +976,7 @@ export default function Page() {
                     <section className="tf-side-list dashboard-card">
                       <div className="tf-side-title"><h2>{selectedCalendarDay === today ? "Today’s tasks" : formatDate(selectedCalendarDay)}</h2><span>{selectedDayTasks.length}</span></div>
                       {selectedDayTasks.length ? selectedDayTasks.slice(0, 6).map((task) => (
-                        <button className={`tf-side-task ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" onClick={() => void sendCommand(getTaskToggleCommand(task))}>
+                        <button className={`tf-side-task ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" onClick={() => void toggleTask(task)}>
                           <i className={`tf-task-dot ${task.priority.toLowerCase()}`} /><span>{task.title}</span>{task.time && <small>{formatTime(task.time)}</small>}<b>{task.status === "Done" ? "✓" : "○"}</b>
                         </button>
                       )) : <p className="tf-muted-note">No tasks due on this date.</p>}
@@ -788,18 +1001,19 @@ export default function Page() {
                           <button className="tf-day-heading" type="button" onClick={() => setSelectedCalendarDay(day.key)}><span>{day.date.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" })}</span><strong>{day.date.getUTCDate()}</strong></button>
                           <div className="tf-day-events">
                             {day.tasks.length ? day.tasks.map((task) => (
-                              <button type="button" key={task.id} className={`tf-event-card event-${getTaskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} onClick={() => void sendCommand(getTaskToggleCommand(task))} title={`${task.title} · ${task.priority} · ${task.status}`}>
+                              <button type="button" key={task.id} className={`tf-event-card event-${getTaskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} onClick={() => void toggleTask(task)} title={`${task.title} · ${task.priority} · ${task.status}`}>
                                 <strong>{task.title}</strong><span>{task.time ? `${formatTime(task.time)} · ` : ""}{task.priority} · {task.status}</span>
                               </button>
                             )) : <span className="tf-no-events">No tasks</span>}
                           </div>
                         </div>
                       ))}
-                      {calendarView === "Monthly" && <><div className="tf-month-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day}>{day}</span>)}</div>{plannerDays.map((day) => <div key={day.key} className={`tf-month-day ${day.inMonth ? "" : "outside"} ${day.key === today ? "is-today" : ""} ${day.key === selectedCalendarDay ? "is-selected" : ""}`} onClick={() => setSelectedCalendarDay(day.key)}><button type="button" onClick={() => setSelectedCalendarDay(day.key)}>{day.date.getUTCDate()}</button>{day.tasks.map((task) => <button className={`tf-month-event event-${getTaskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" title={`${task.title}${task.time ? ` · ${formatTime(task.time)}` : ""}`} onClick={() => void sendCommand(getTaskToggleCommand(task))}><strong>{task.title}</strong><span>{task.time ? `${formatTime(task.time)} · ` : ""}{task.priority} · {task.status}</span></button>)}</div>)}</>}
+                      {calendarView === "Monthly" && <><div className="tf-month-weekdays">{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((day) => <span key={day}>{day}</span>)}</div>{plannerDays.map((day) => <div key={day.key} className={`tf-month-day ${day.inMonth ? "" : "outside"} ${day.key === today ? "is-today" : ""} ${day.key === selectedCalendarDay ? "is-selected" : ""}`} onClick={() => setSelectedCalendarDay(day.key)}><button type="button" onClick={() => setSelectedCalendarDay(day.key)}>{day.date.getUTCDate()}</button>{day.tasks.map((task) => <button className={`tf-month-event event-${getTaskColorIndex(task.id)} ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" title={`${task.title}${task.time ? ` · ${formatTime(task.time)}` : ""}`} onClick={() => void toggleTask(task)}><strong>{task.title}</strong><span>{task.time ? `${formatTime(task.time)} · ` : ""}{task.priority} · {task.status}</span></button>)}</div>)}</>}
                     </div>
                     {taskStats?.datedTaskCount === 0 && <div className="tf-empty-calendar">No due dates yet. Add a due date to place a task on this calendar.</div>}
                   </section>
                 </div>
+
 
                 <section className={`tf-bottom-grid tf-work-grid ${showTasksPanel !== showAssistantPanel ? "single-panel" : ""}`} hidden={!showTasksPanel && !showAssistantPanel}>
                   {showTasksPanel && (
@@ -808,12 +1022,12 @@ export default function Page() {
                       taskTotal={taskTotal}
                       taskNextCursor={taskNextCursor}
                       taskListLoading={taskListLoading}
-                      agentBusy={agentBusy}
+                      taskUpdatingId={taskUpdatingId}
                       searchTerm={searchTerm}
                       onSearch={setSearchTerm}
                       onLoadMore={() => void loadTasks(true)}
-                      onToggleTask={(task) => void sendCommand(getTaskToggleCommand(task))}
-                    />
+                      onToggleTask={(task) => void toggleTask(task)}
+                      onEditTask={openTaskEditor} />
                   )}
                   {showAssistantPanel && (
                     <AssistantPanel
@@ -834,6 +1048,7 @@ export default function Page() {
                     />
                   )}
                 </section>
+
               </>
             )}
           </main>
