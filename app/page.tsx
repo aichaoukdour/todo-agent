@@ -82,6 +82,7 @@ export default function Page() {
   const [conversationsLoading, setConversationsLoading] = useState(false);
   const [draft, setDraft] = useState("");
   const [taskUpdatingId, setTaskUpdatingId] = useState<string | null>(null);
+  const taskUpdateLockRef = useRef(false);
   const [agentBusy, setAgentBusy] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedCategory, setSelectedCategory] = useState("");
@@ -327,8 +328,9 @@ export default function Page() {
   }, [loadCalendar, loadStats, loadTasks]);
 
   async function toggleTask(task: Task) {
-    if (taskUpdatingId) return;
+    if (taskUpdateLockRef.current) return;
 
+    taskUpdateLockRef.current = true;
     setTaskUpdatingId(task.id);
     setError("");
 
@@ -353,6 +355,7 @@ export default function Page() {
         cause instanceof Error ? cause.message : "Could not update task."
       );
     } finally {
+      taskUpdateLockRef.current = false;
       setTaskUpdatingId(null);
     }
   }

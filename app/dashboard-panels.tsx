@@ -71,7 +71,7 @@ export function TaskListPanel({
                   <input
                     type="checkbox"
                     checked={task.status === "Done"}
-                    disabled={taskUpdatingId === task.id}
+                    disabled={taskUpdatingId !== null}
                     onChange={() => onToggleTask(task)}
                     aria-label={`Mark ${task.title} ${
                       task.status === "Done" ? "to do" : "done"
