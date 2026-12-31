@@ -186,7 +186,7 @@ export async function getTaskById(
   client?: PoolClient
 ): Promise<Task | null> {
   const sql =
-    `SELECT ${taskColumns} FROM tasks WHERE id::text = $1 AND owner_id = $2 LIMIT 1`;
+    `SELECT ${taskColumns} FROM tasks WHERE id = $1::bigint AND owner_id = $2 LIMIT 1`;
   const values = [taskId, ownerId];
   const result = client
     ? await client.query<TaskRow>(sql, values)
@@ -269,7 +269,7 @@ export async function updateTask(
   values.push(taskId, ownerId);
   const sql =
     `UPDATE tasks SET ${assignments.join(", ")}
-     WHERE id::text = $${values.length - 1} AND owner_id = $${values.length}
+     WHERE id = $${values.length - 1}::bigint AND owner_id = $${values.length}
      RETURNING ${taskColumns}`;
   const result = client
     ? await client.query<TaskRow>(sql, values)

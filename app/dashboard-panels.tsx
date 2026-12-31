@@ -19,6 +19,7 @@ export function TaskListPanel({
   onSearch,
   onLoadMore,
   onToggleTask,
+  onEditTask,
 }: {
   tasks: Task[];
   taskTotal: number;
@@ -29,6 +30,7 @@ export function TaskListPanel({
   onSearch: (value: string) => void;
   onLoadMore: () => void;
   onToggleTask: (task: Task) => void;
+  onEditTask: (task: Task) => void;
 }) {
   return (
     <article className="dashboard-card task-list-card" id="all-tasks">
@@ -59,6 +61,7 @@ export function TaskListPanel({
               <th>Time</th>
               <th>Status</th>
               <th>Category</th>
+              <th>Actions</th>
             </tr>
           </thead>
           <tbody>
@@ -92,6 +95,17 @@ export function TaskListPanel({
                   </span>
                 </td>
                 <td>{task.tag || "-"}</td>
+                <td>
+                  <button
+                    className="tf-icon-button"
+                    type="button"
+                    onClick={() => onEditTask(task)}
+                    disabled={taskUpdatingId !== null}
+                    aria-label={`Edit ${task.title}`}
+                  >
+                    Edit
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>

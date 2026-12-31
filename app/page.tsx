@@ -81,7 +81,16 @@ export default function Page() {
   const [selectedConversationId, setSelectedConversationId] = useState("");
   const [conversationsLoading, setConversationsLoading] = useState(false);
   const [draft, setDraft] = useState("");
-  const [taskUpdatingId, setTaskUpdatingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState({
+    title: "",
+    priority: "Medium" as Task["priority"],
+    due: "",
+    time: "",
+    status: "To do" as Task["status"],
+    tag: "",
+    notes: "",
+  });
+  const [editingTask, setEditingTask] = useState<Task | null>(null);
   const taskUpdateLockRef = useRef(false);
   const [agentBusy, setAgentBusy] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
@@ -89,6 +98,7 @@ export default function Page() {
   const [calendarMonth, setCalendarMonth] = useState(() =>
     dateFromKey(accountToday)
   );
+  const [taskUpdatingId, setTaskUpdatingId] = useState<string | null>(null);
   const [selectedCalendarDay, setSelectedCalendarDay] = useState(accountToday);
   const [calendarView, setCalendarView] = useState<"Daily" | "Weekly" | "Monthly">("Weekly");
   const [showTasksPanel, setShowTasksPanel] = useState(false);
@@ -327,6 +337,20 @@ export default function Page() {
     await Promise.all([loadTasks(), loadStats(), loadCalendar()]);
   }, [loadCalendar, loadStats, loadTasks]);
 
+  function openTaskEditor(task: Task) {
+    setEditDraft({
+      title: task.title,
+      priority: task.priority,
+      due: task.due,
+      time: task.time,
+      status: task.status,
+      tag: task.tag,
+      notes: task.notes,
+    });
+
+    setEditingTask(task);
+  }
+
   async function toggleTask(task: Task) {
     if (taskUpdateLockRef.current) return;
 
@@ -360,6 +384,39 @@ export default function Page() {
     }
   }
 
+  async function saveTaskEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+
+    if (!editingTask || taskUpdateLockRef.current) return;
+
+    taskUpdateLockRef.current = true;
+    setTaskUpdatingId(editingTask.id);
+    setError("");
+
+    try {
+      const response = await fetch(`/api/tasks/${editingTask.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(editDraft),
+      });
+
+      const result = (await response.json()) as { error?: string };
+
+      if (!response.ok) {
+        throw new Error(result.error ?? "Could not update task.");
+      }
+
+      setEditingTask(null);
+      await refreshDashboard();
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Could not update task."
+      );
+    } finally {
+      taskUpdateLockRef.current = false;
+      setTaskUpdatingId(null);
+    }
+  }
   useEffect(() => {
     const log = chatLogRef.current;
     if (log) log.scrollTop = log.scrollHeight;
@@ -743,6 +800,126 @@ export default function Page() {
           </header>
 
           <main className="dashboard-main tf-dashboard" id="dashboard-top">
+            {editingTask && (
+              <section className="dashboard-card tf-edit-card" aria-labelledby="edit-task-title">
+                <div className="tf-section-heading">
+                  <div>
+                    <p className="tf-kicker">TASK MANAGEMENT</p>
+                    <h2 id="edit-task-title">Edit task</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="tf-icon-button"
+                    onClick={() => setEditingTask(null)}
+                    disabled={taskUpdatingId !== null}
+                  >
+                    Cancel
+                  </button>
+                </div>
+
+                <form onSubmit={saveTaskEdit} className="tf-edit-form">
+                  <label>
+                    Task title
+                    <input
+                      value={editDraft.title}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({ ...current, title: event.target.value }))
+                      }
+                      required
+                      maxLength={200}
+                    />
+                  </label>
+
+                  <label>
+                    Priority
+                    <select
+                      value={editDraft.priority}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({
+                          ...current,
+                          priority: event.target.value as Task["priority"],
+                        }))
+                      }
+                    >
+                      {["Urgent", "High", "Medium", "Low"].map((priority) => (
+                        <option key={priority} value={priority}>{priority}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label>
+                    Due date
+                    <input
+                      type="date"
+                      value={editDraft.due}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({ ...current, due: event.target.value }))
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    Time
+                    <input
+                      type="time"
+                      value={editDraft.time}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({ ...current, time: event.target.value }))
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    Status
+                    <select
+                      value={editDraft.status}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({
+                          ...current,
+                          status: event.target.value as Task["status"],
+                        }))
+                      }
+                    >
+                      {["To do", "In progress", "Done"].map((status) => (
+                        <option key={status} value={status}>{status}</option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label>
+                    Category
+                    <input
+                      value={editDraft.tag}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({ ...current, tag: event.target.value }))
+                      }
+                      maxLength={100}
+                    />
+                  </label>
+
+                  <label className="tf-edit-notes">
+                    Notes
+                    <textarea
+                      value={editDraft.notes}
+                      onChange={(event) =>
+                        setEditDraft((current) => ({ ...current, notes: event.target.value }))
+                      }
+                      rows={3}
+                      maxLength={2000}
+                    />
+                  </label>
+
+                  <div className="tf-edit-actions">
+                    <button type="button" onClick={() => setEditingTask(null)} disabled={taskUpdatingId !== null}>
+                      Cancel
+                    </button>
+                    <button type="submit" disabled={taskUpdatingId !== null || !editDraft.title.trim()}>
+                      {taskUpdatingId === editingTask.id ? "Saving…" : "Save changes"}
+                    </button>
+                  </div>
+                </form>
+              </section>
+            )}
             <section className="tf-heading-row">
               <div>
                 <p className="tf-kicker">YOUR PRODUCTIVITY SPACE</p>
@@ -850,7 +1027,7 @@ export default function Page() {
                       onSearch={setSearchTerm}
                       onLoadMore={() => void loadTasks(true)}
                       onToggleTask={(task) => void toggleTask(task)}
-                    />
+                      onEditTask={openTaskEditor} />
                   )}
                   {showAssistantPanel && (
                     <AssistantPanel

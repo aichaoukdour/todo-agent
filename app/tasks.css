@@ -321,3 +321,88 @@
   .auth-card { padding: 26px 22px; }
   .profile-trigger-name { display: none; }
 }
+
+
+.tf-edit-card {
+  margin-bottom: 24px;
+  padding: 24px;
+}
+
+.tf-edit-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 20px;
+}
+
+.tf-edit-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #55516a;
+}
+
+.tf-edit-form input,
+.tf-edit-form select,
+.tf-edit-form textarea {
+  width: 100%;
+  min-width: 0;
+  padding: 11px 12px;
+  border: 1px solid #e3e0ed;
+  border-radius: 9px;
+  background: #fff;
+  color: #29243b;
+  font: inherit;
+}
+
+.tf-edit-form input:focus,
+.tf-edit-form select:focus,
+.tf-edit-form textarea:focus {
+  outline: 2px solid #a78bfa;
+  outline-offset: 2px;
+}
+
+.tf-edit-notes {
+  grid-column: 1 / -1;
+}
+
+.tf-edit-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+}
+
+.tf-edit-actions button {
+  padding: 10px 18px;
+  border: 1px solid #e3e0ed;
+  border-radius: 9px;
+  background: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+}
+
+.tf-edit-actions button[type="submit"] {
+  border-color: #7453d6;
+  background: #7453d6;
+  color: #fff;
+}
+
+.tf-edit-actions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+@media (max-width: 640px) {
+  .tf-edit-form {
+    grid-template-columns: 1fr;
+  }
+
+  .tf-edit-notes,
+  .tf-edit-actions {
+    grid-column: 1;
+  }
+}
