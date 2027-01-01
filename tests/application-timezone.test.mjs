@@ -4,6 +4,7 @@ import {
   DEFAULT_APPLICATION_TIME_ZONE,
   getCurrentDateInTimeZone,
   getDateInTimeZone,
+  getTimeOfDayInTimeZone,
   isValidIanaTimeZone,
 } from "../lib/application-timezone.mjs";
 
@@ -19,6 +20,32 @@ test("the same instant has different local dates for users in different timezone
 
   assert.equal(getCurrentDateInTimeZone("Africa/Casablanca", now), "2026-06-01");
   assert.equal(getCurrentDateInTimeZone("America/Los_Angeles", now), "2026-05-31");
+});
+
+test("selects the morning and evening theme using local time boundaries", () => {
+  assert.equal(
+    getTimeOfDayInTimeZone("UTC", new Date("2026-06-01T05:59:00.000Z")),
+    "evening"
+  );
+  assert.equal(
+    getTimeOfDayInTimeZone("UTC", new Date("2026-06-01T06:00:00.000Z")),
+    "morning"
+  );
+  assert.equal(
+    getTimeOfDayInTimeZone("UTC", new Date("2026-06-01T17:59:00.000Z")),
+    "morning"
+  );
+  assert.equal(
+    getTimeOfDayInTimeZone("UTC", new Date("2026-06-01T18:00:00.000Z")),
+    "evening"
+  );
+});
+
+test("selects the background using the configured timezone", () => {
+  assert.equal(
+    getTimeOfDayInTimeZone("America/Los_Angeles", new Date("2026-06-01T12:30:00.000Z")),
+    "evening"
+  );
 });
 
 test("relative calendar dates remain correct across the spring DST transition", () => {

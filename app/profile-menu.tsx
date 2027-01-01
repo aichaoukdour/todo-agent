@@ -69,6 +69,7 @@ export function ProfileMenu({ name: currentName, email, timezone: currentTimezon
         type="button"
         aria-expanded={open}
         aria-controls="profile-panel"
+        aria-label={`${currentName || email} profile menu`}
         onClick={() => { setOpen((value) => !value); setMessage(""); }}
       >
         <span className="profile-avatar" aria-hidden="true">{(currentName.trim()[0] || email[0] || "U").toUpperCase()}</span>

@@ -124,7 +124,7 @@ export function AuthPanel() {
             <button type="button" onClick={() => switchMode("reset")}>Forgot password?</button>
           </p>
           <p className="auth-switch">
-            New to Todo Agent?{" "}
+            New here?{" "}
             <button type="button" onClick={() => switchMode("sign-up")}>Create an account</button>
           </p>
         </>

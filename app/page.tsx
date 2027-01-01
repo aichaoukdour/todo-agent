@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import dynamic from "next/dynamic";
 import { AuthPanel } from "./auth-panel";
 import { ProfileMenu } from "./profile-menu";
 import { getAgentErrorMessage } from "../lib/agent-error-messages.mjs";
@@ -12,12 +13,13 @@ import { authClient } from "../lib/auth-client";
 import {
   DEFAULT_APPLICATION_TIME_ZONE,
   getCurrentDateInTimeZone,
+  getTimeOfDayInTimeZone,
 } from "../lib/application-timezone.mjs";
 import { AssistantPanel, TaskListPanel } from "./dashboard-panels";
+import { WeatherCard } from "./weather-card";
 import {
   buildCalendarDays,
   buildPlanner,
-  escapeCsvCell,
   formatDate,
   formatTime,
   getCalendarRange,
@@ -37,6 +39,15 @@ import {
   type TaskStats,
 } from "./dashboard-utils";
 import "./tasks.css";
+
+type ThemeMode = "light" | "night";
+type DashboardView = "dashboard" | "tasks" | "calendar" | "assistant";
+const THEME_MODE_STORAGE_KEY = "todo-agent-theme-mode";
+
+const AnimatedSkyBackground = dynamic(
+  () => import("./animated-sky-background"),
+  { ssr: false }
+);
 
 const initialMessages: ChatMessage[] = [
   {
@@ -66,6 +77,10 @@ export default function Page() {
   const [accountToday, setAccountToday] = useState(() =>
     getCurrentDateInTimeZone(accountTimeZone)
   );
+  const [timeOfDay, setTimeOfDay] = useState<"morning" | "evening">("morning");
+  const [themeMode, setThemeMode] = useState<ThemeMode>("light");
+  const [themePreferenceError, setThemePreferenceError] = useState("");
+  const [clockLabel, setClockLabel] = useState("");
   const [tasks, setTasks] = useState<Task[]>([]);
   const [calendarTasks, setCalendarTasks] = useState<Task[]>([]);
   const [taskStats, setTaskStats] = useState<TaskStats | null>(null);
@@ -74,7 +89,6 @@ export default function Page() {
   const [taskListLoading, setTaskListLoading] = useState(false);
   const [taskSort, setTaskSort] = useState<TaskSort | null>(null);
   const [loading, setLoading] = useState(true);
-  const [exporting, setExporting] = useState(false);
   const [error, setError] = useState("");
   const [messages, setMessages] = useState<ChatMessage[]>(initialMessages);
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
@@ -91,6 +105,13 @@ export default function Page() {
     notes: "",
   });
   const [editingTask, setEditingTask] = useState<Task | null>(null);
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [quickAddDraft, setQuickAddDraft] = useState({
+    title: "",
+    due: accountToday,
+    priority: "Medium" as Task["priority"],
+  });
+  const [quickAdding, setQuickAdding] = useState(false);
   const taskUpdateLockRef = useRef(false);
   const [agentBusy, setAgentBusy] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
@@ -101,10 +122,10 @@ export default function Page() {
   const [taskUpdatingId, setTaskUpdatingId] = useState<string | null>(null);
   const [selectedCalendarDay, setSelectedCalendarDay] = useState(accountToday);
   const [calendarView, setCalendarView] = useState<"Daily" | "Weekly" | "Monthly">("Weekly");
-  const [showTasksPanel, setShowTasksPanel] = useState(false);
-  const [showAssistantPanel, setShowAssistantPanel] = useState(false);
+  const [activeView, setActiveView] = useState<DashboardView>("dashboard");
   const [waterEntries, setWaterEntries] = useState<number[]>([]);
   const [waterDay, setWaterDay] = useState(() => localDateKey(new Date()));
+  const mainContentRef = useRef<HTMLElement>(null);
   const chatLogRef = useRef<HTMLDivElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
   const taskNextCursorRef = useRef<string | null>(null);
@@ -118,17 +139,55 @@ export default function Page() {
     requestId: string;
   } | null>(null);
 
+  useEffect(() => {
+    try {
+      const savedMode = localStorage.getItem(THEME_MODE_STORAGE_KEY);
+      if (savedMode === "light" || savedMode === "night") {
+        setThemeMode(savedMode);
+      } else if (savedMode === "auto") {
+        localStorage.setItem(THEME_MODE_STORAGE_KEY, "light");
+      }
+    } catch (cause) {
+      console.warn("Could not access the saved theme preference.", cause);
+      setThemePreferenceError("Could not access the saved theme preference.");
+    }
+  }, []);
+
+  function changeThemeMode(mode: ThemeMode) {
+    setThemeMode(mode);
+    setThemePreferenceError("");
+    try {
+      localStorage.setItem(THEME_MODE_STORAGE_KEY, mode);
+    } catch (cause) {
+      console.warn("Could not save the theme preference.", cause);
+      setThemePreferenceError("Theme preference could not be saved.");
+    }
+  }
+
   // Reset calendar selection when the account or its timezone changes.
   useEffect(() => {
     if (!sessionUserId) return;
 
     const today = getCurrentDateInTimeZone(accountTimeZone);
     setAccountToday(today);
+    setTimeOfDay(getTimeOfDayInTimeZone(accountTimeZone));
+    const updateClock = () =>
+      setClockLabel(
+        new Intl.DateTimeFormat("en-US", {
+          timeZone: accountTimeZone,
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: true,
+        }).format(new Date())
+      );
+    updateClock();
     setCalendarMonth(dateFromKey(today));
     setSelectedCalendarDay(today);
 
     const interval = window.setInterval(() => {
       setAccountToday(getCurrentDateInTimeZone(accountTimeZone));
+      setTimeOfDay(getTimeOfDayInTimeZone(accountTimeZone));
+      updateClock();
     }, 60_000);
 
     return () => window.clearInterval(interval);
@@ -417,6 +476,45 @@ export default function Page() {
       setTaskUpdatingId(null);
     }
   }
+
+  async function createQuickTask(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const title = quickAddDraft.title.trim();
+    if (!title || quickAdding) return;
+
+    setQuickAdding(true);
+    setError("");
+
+    try {
+      const response = await fetch("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title,
+          due: quickAddDraft.due,
+          priority: quickAddDraft.priority,
+          time: "",
+          status: "To do",
+          tag: "",
+          notes: "",
+        }),
+      });
+      const result = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(result.error ?? "Could not add task.");
+
+      setQuickAddDraft((current) => ({
+        ...current,
+        title: "",
+        due: selectedCalendarDay,
+      }));
+      setQuickAddOpen(false);
+      await refreshDashboard();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Could not add task.");
+    } finally {
+      setQuickAdding(false);
+    }
+  }
   useEffect(() => {
     const log = chatLogRef.current;
     if (log) log.scrollTop = log.scrollHeight;
@@ -611,26 +709,38 @@ export default function Page() {
     void sendCommand(draft);
   }
 
+  function submitQuickCommand(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!draft.trim()) return;
+    openAssistant();
+    void sendCommand(draft);
+  }
+
+  function navigateToView(view: DashboardView) {
+    setActiveView(view);
+    mainContentRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   function startNewTask() {
-    setDraft("Add a task: ");
-    setShowAssistantPanel(true);
+    setQuickAddDraft((current) => ({
+      ...current,
+      due: selectedCalendarDay || accountToday,
+    }));
+    setQuickAddOpen(true);
     window.setTimeout(() => {
-      document.getElementById("chat-assistant")?.scrollIntoView({ behavior: "smooth" });
-      chatInputRef.current?.focus();
+      document.getElementById("quick-task-title")?.focus();
     }, 0);
   }
 
   function openAssistant() {
-    setShowAssistantPanel(true);
+    navigateToView("assistant");
     window.setTimeout(() => {
-      document.getElementById("chat-assistant")?.scrollIntoView({ behavior: "smooth" });
-      chatInputRef.current?.focus();
+      chatInputRef.current?.focus({ preventScroll: true });
     }, 0);
   }
 
   function openTaskList() {
-    setShowTasksPanel(true);
-    window.setTimeout(() => document.getElementById("all-tasks")?.scrollIntoView({ behavior: "smooth" }), 0);
+    navigateToView("tasks");
   }
 
   function generatePlan() {
@@ -638,53 +748,6 @@ export default function Page() {
       "Generate a practical daily plan from my open tasks, prioritizing overdue and urgent work. Suggest an order and time blocks, but do not change or create tasks."
     );
     openAssistant();
-  }
-
-  async function exportSummary() {
-    setExporting(true);
-    setError("");
-    try {
-      const allTasks: Task[] = [];
-      let cursor: string | null = null;
-      do {
-        const params = new URLSearchParams({ limit: "100" });
-        if (cursor) params.set("cursor", cursor);
-        if (taskSort) {
-          params.set("sortBy", taskSort.by);
-          params.set("direction", taskSort.direction);
-        }
-        const response = await fetch(`/api/tasks?${params.toString()}`);
-        const result = (await response.json()) as TaskPage & { error?: string };
-        if (!response.ok) throw new Error(result.error ?? "Could not export tasks.");
-        allTasks.push(...result.tasks);
-        cursor = result.nextCursor;
-      } while (cursor);
-
-      const headers = ["Task", "Priority", "Due", "Time", "Status", "Category", "Notes"];
-      const rows = allTasks.map((task) => [
-        task.title,
-        task.priority,
-        task.due,
-        task.time,
-        task.status,
-        task.tag,
-        task.notes,
-      ]);
-
-      const csv = [headers, ...rows]
-        .map((row) => row.map(escapeCsvCell).join(","))
-        .join("\r\n");
-      const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "todo-agent-summary.csv";
-      link.click();
-      URL.revokeObjectURL(url);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not export tasks.");
-    } finally {
-      setExporting(false);
-    }
   }
 
   function moveCalendarMonth(amount: number) {
@@ -732,6 +795,14 @@ export default function Page() {
   }
 
   const today = getCurrentDateInTimeZone(accountTimeZone);
+  const todayLabel = dateFromKey(today).toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+    timeZone: "UTC",
+  });
+  const activeTimeOfDay = themeMode === "light" ? "morning" : "evening";
   const waterTotal = waterEntries.reduce((sum, amount) => sum + amount, 0);
   const waterPercent = Math.min(100, Math.round((waterTotal / WATER_GOAL_ML) * 100));
   const waterRemaining = Math.max(0, WATER_GOAL_ML - waterTotal);
@@ -765,41 +836,55 @@ export default function Page() {
   if (!session) return <AuthPanel />;
 
   return (
-    <div className="app dashboard-app">
+    <div className="app dashboard-app" data-time-of-day={activeTimeOfDay}>
       <div className="app-shell tf-shell">
+        <AnimatedSkyBackground timeOfDay={activeTimeOfDay} />
         <aside className="sidebar tf-rail">
-          <a className="tf-brand-mark" href="#dashboard-top" aria-label="Todo Agent home">T</a>
+          <button type="button" className="tf-brand-mark" onClick={() => navigateToView("dashboard")} aria-label="Dashboard home">T</button>
           <nav className="tf-rail-nav" aria-label="Main navigation">
-            <a href="#dashboard-top" className="tf-rail-link is-active" aria-label="Dashboard">⌂</a>
-            <button type="button" className="tf-rail-link" onClick={openTaskList} aria-label="Task list">☷</button>
-            <a href="#calendar" className="tf-rail-link" aria-label="Calendar">▦</a>
-            <button type="button" className="tf-rail-link" onClick={openAssistant} aria-label="AI assistant">✉</button>
+            <button type="button" className={`tf-rail-link ${activeView === "dashboard" ? "is-active" : ""}`} onClick={() => navigateToView("dashboard")} aria-label="Dashboard" aria-current={activeView === "dashboard" ? "page" : undefined}>⌂</button>
+            <button type="button" className={`tf-rail-link ${activeView === "tasks" ? "is-active" : ""}`} onClick={openTaskList} aria-label="Task list" aria-current={activeView === "tasks" ? "page" : undefined}>☷</button>
+            <button type="button" className={`tf-rail-link ${activeView === "calendar" ? "is-active" : ""}`} onClick={() => navigateToView("calendar")} aria-label="Calendar" aria-current={activeView === "calendar" ? "page" : undefined}>▦</button>
+            <button type="button" className={`tf-rail-link ${activeView === "assistant" ? "is-active" : ""}`} onClick={openAssistant} aria-label="AI assistant" aria-current={activeView === "assistant" ? "page" : undefined}>✉</button>
           </nav>
           <button type="button" className="tf-rail-bottom" onClick={() => void refreshDashboard()} aria-label="Refresh tasks">↻</button>
+          <div className="tf-profile-rail">
+            <ProfileMenu
+              name={session.user.name}
+              email={session.user.email}
+              timezone={session.user.timezone}
+            />
+          </div>
         </aside>
 
         <div className="main-column tf-main-column">
           <header className="tf-topbar">
-            <div className="tf-brand-name">Todo Agent</div>
-            <nav className="tf-view-tabs" aria-label="Calendar view">
-              {(["Daily", "Weekly", "Monthly"] as const).map((view) => (
-                <button key={view} type="button" className={calendarView === view ? "active" : ""} onClick={() => setCalendarView(view)}>{view}</button>
-              ))}
-            </nav>
             <div className="tf-top-actions">
-              <ProfileMenu
-                name={session.user.name}
-                email={session.user.email}
-                timezone={session.user.timezone}
-              />
-              <span className="tf-connection"><i className={error ? "offline" : ""} />{error ? "Offline" : loading ? "Loading" : "Database connected"}</span>
+              {(error || loading) && (
+                <span className="tf-connection">
+                  <i className={error ? "offline" : ""} />
+                  {error ? "Offline" : "Loading"}
+                </span>
+              )}
               <button className="tf-export" type="button" onClick={generatePlan} disabled={agentBusy}>Plan today</button>
-              <button className="tf-export" type="button" onClick={() => void exportSummary()} disabled={!taskStats?.totalTasks || exporting}>{exporting ? "Exporting…" : "Export CSV"}</button>
               <button className="tf-icon-button" type="button" onClick={() => void refreshDashboard()} aria-label="Refresh">↻</button>
+            </div>
+            <div className="tf-theme-picker">
+              <button
+                className="tf-theme-toggle"
+                type="button"
+                aria-label={`Switch to ${themeMode === "light" ? "night" : "light"} mode`}
+                title={`Switch to ${themeMode === "light" ? "night" : "light"} mode`}
+                onClick={() => changeThemeMode(themeMode === "light" ? "night" : "light")}
+              >
+                <span aria-hidden="true">{themeMode === "light" ? "☾" : "☀"}</span>
+                {themeMode === "light" ? "Night" : "Light"}
+              </button>
+              {themePreferenceError && <span role="alert">{themePreferenceError}</span>}
             </div>
           </header>
 
-          <main className="dashboard-main tf-dashboard" id="dashboard-top">
+          <main ref={mainContentRef} className="dashboard-main tf-dashboard">
             {editingTask && (
               <section className="dashboard-card tf-edit-card" aria-labelledby="edit-task-title">
                 <div className="tf-section-heading">
@@ -920,42 +1005,179 @@ export default function Page() {
                 </form>
               </section>
             )}
+            <div hidden={activeView !== "dashboard"}>
+            <div className="tf-hero-row">
             <section className="tf-heading-row">
-              <div>
-                <p className="tf-kicker">YOUR PRODUCTIVITY SPACE</p>
-                <h1>My Calendar</h1>
-                <p>Plan your tasks by due date and keep your week moving.</p>
+              <div className="tf-welcome-copy">
+                <h1>Good {timeOfDay}, {session.user.name.split(" ")[0] || "there"} <span aria-hidden="true">👋</span></h1>
+                <p>{todayLabel} · Keep your day moving, one task at a time.</p>
               </div>
-              <div className="tf-summary-stat"><span>Tasks due today</span><strong>{loading ? "—" : taskStats?.dueTodayCount ?? 0}</strong></div>
-              <div className="tf-summary-stat"><span>Open tasks</span><strong>{loading ? "—" : taskStats?.openTasks ?? 0}</strong></div>
+              <div className="tf-clock-block" aria-label={`Local time ${clockLabel || "loading"}`}>
+                <strong>{clockLabel || "—:—"}</strong>
+                <span>{todayLabel}</span>
+              </div>
               <button className="tf-add-button" type="button" onClick={startNewTask}><span>+</span> Add task</button>
             </section>
+            <WeatherCard />
+            </div>
 
-            <section className="tf-water-widget" aria-label="Daily water tracker">
-              <svg className="tf-water-glass" viewBox="0 0 80 140" role="img" aria-label={`${waterPercent}% of daily water goal`}>
-                <defs><clipPath id="water-glass-clip"><path d="M11 7 H69 L59 133 H21 Z" /></clipPath></defs>
-                <path d="M11 7 H69 L59 133 H21 Z" fill="#e9f2ff" stroke="#8cb8eb" strokeWidth="4" strokeLinejoin="round" />
-                <rect x="14" y={129 - (116 * waterPercent) / 100} width="52" height={(116 * waterPercent) / 100} fill="#4b95ef" clipPath="url(#water-glass-clip)" />
-              </svg>
-              <div className="tf-water-info">
-                <div className="tf-water-meta"><span>Today · {waterPercent}%</span><button type="button" onClick={() => changeWaterIntake(-1)} disabled={!waterEntries.length} aria-label="Undo last water entry">↶</button></div>
-                <strong>{waterTotal.toLocaleString("en-US")} ml</strong>
-                <b>{waterRemaining.toLocaleString("en-US")} ml left</b>
-                <span className="tf-water-goal">Daily goal · {WATER_GOAL_ML.toLocaleString("en-US")} ml</span>
-              </div>
-              <div className="tf-water-actions" aria-label="Add water">
-                {[150, 250, 500].map((amount) => <button className={amount === 250 ? "featured" : ""} key={amount} type="button" onClick={() => changeWaterIntake(amount)}>+{amount}</button>)}
-              </div>
+            <form className="tf-command-bar" onSubmit={submitQuickCommand}>
+              <span className="tf-command-icon" aria-hidden="true">⌕</span>
+              <label className="visually-hidden" htmlFor="dashboard-command">Ask the assistant</label>
+              <input
+                id="dashboard-command"
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                placeholder="Ask your assistant or try “Add a task for tomorrow”…"
+                maxLength={2000}
+                disabled={agentBusy || conversationsLoading}
+              />
+              <kbd>↵</kbd>
+              <button type="submit" disabled={agentBusy || conversationsLoading || !draft.trim()}>
+                {agentBusy ? "Working…" : "Ask assistant"}
+              </button>
+            </form>
+
+            {quickAddOpen && (
+              <form className="tf-quick-add dashboard-card" onSubmit={createQuickTask}>
+                <div className="tf-quick-add-heading">
+                  <div>
+                    <p className="tf-kicker">QUICK ADD</p>
+                    <h2>What needs to get done?</h2>
+                  </div>
+                  <button
+                    type="button"
+                    className="tf-close-button"
+                    onClick={() => setQuickAddOpen(false)}
+                    aria-label="Close quick add"
+                  >
+                    ×
+                  </button>
+                </div>
+                <div className="tf-quick-add-fields">
+                  <label>
+                    <span>Task</span>
+                    <input
+                      id="quick-task-title"
+                      value={quickAddDraft.title}
+                      onChange={(event) =>
+                        setQuickAddDraft((current) => ({
+                          ...current,
+                          title: event.target.value,
+                        }))
+                      }
+                      placeholder="e.g. Review the project brief"
+                      maxLength={200}
+                      required
+                    />
+                  </label>
+                  <label>
+                    <span>Due date</span>
+                    <input
+                      type="date"
+                      value={quickAddDraft.due}
+                      onChange={(event) =>
+                        setQuickAddDraft((current) => ({
+                          ...current,
+                          due: event.target.value,
+                        }))
+                      }
+                    />
+                  </label>
+                  <label>
+                      <span>Priority</span>
+                    <select
+                      value={quickAddDraft.priority}
+                      onChange={(event) =>
+                        setQuickAddDraft((current) => ({
+                          ...current,
+                          priority: event.target.value as Task["priority"],
+                        }))
+                      }
+                    >
+                      {["Urgent", "High", "Medium", "Low"].map((priority) => (
+                        <option key={priority} value={priority}>{priority}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <button type="submit" className="tf-quick-add-submit" disabled={quickAdding || !quickAddDraft.title.trim()}>
+                    {quickAdding ? "Adding…" : "Add task"}
+                  </button>
+                </div>
+              </form>
+            )}
+
+            <section className="tf-home-grid" aria-label="Daily overview">
+              <article className="dashboard-card tf-access-card">
+                <div className="tf-home-card-heading">
+                  <div><p className="tf-kicker">GET THINGS DONE</p><h2>Quick access</h2></div>
+                </div>
+                <div className="tf-access-grid">
+                  <button type="button" onClick={() => { setCalendarView("Weekly"); navigateToView("calendar"); }}><i>▦</i><span>Calendar</span><small>See your schedule</small></button>
+                  <button type="button" onClick={openTaskList}><i>☷</i><span>All tasks</span><small>Search and edit</small></button>
+                  <button type="button" onClick={openAssistant}><i>✦</i><span>AI assistant</span><small>Plan or ask</small></button>
+                </div>
+              </article>
+
+              <article className="dashboard-card tf-today-card">
+                <div className="tf-home-card-heading">
+                  <div><p className="tf-kicker">YOUR FOCUS</p><h2>{selectedCalendarDay === today ? "Today’s to-do" : formatDate(selectedCalendarDay)}</h2></div>
+                  <span className="tf-home-count">{selectedDayTasks.filter((task) => task.status === "Done").length}/{selectedDayTasks.length}</span>
+                </div>
+                <div className="tf-today-list">
+                  {selectedDayTasks.length ? selectedDayTasks.slice(0, 4).map((task) => (
+                    <button
+                      className={`tf-side-task ${task.status === "Done" ? "is-done" : ""}`}
+                      key={task.id}
+                      type="button"
+                      onClick={() => void toggleTask(task)}
+                      disabled={taskUpdatingId !== null}
+                    >
+                      <i className={`tf-task-dot ${task.priority.toLowerCase()}`} />
+                      <span>{task.title}</span>
+                      {task.time && <small>{formatTime(task.time)}</small>}
+                      <b>{task.status === "Done" ? "✓" : "○"}</b>
+                    </button>
+                  )) : <p className="tf-muted-note">No tasks due on this date. Enjoy the breathing room.</p>}
+                </div>
+                {selectedDayTasks.length > 4 && <button type="button" className="tf-more-tasks" onClick={() => { setCalendarView("Daily"); navigateToView("calendar"); }}>View all {selectedDayTasks.length} tasks</button>}
+              </article>
+
+              <section className="tf-water-widget tf-home-water" aria-label="Daily water tracker">
+                <svg className="tf-water-glass" viewBox="0 0 80 140" role="img" aria-label={`${waterPercent}% of daily water goal`}>
+                  <defs><clipPath id="water-glass-clip"><path d="M11 7 H69 L59 133 H21 Z" /></clipPath></defs>
+                  <path d="M11 7 H69 L59 133 H21 Z" fill="#e9f2ff" stroke="#8cb8eb" strokeWidth="4" strokeLinejoin="round" />
+                  <rect x="14" y={129 - (116 * waterPercent) / 100} width="52" height={(116 * waterPercent) / 100} fill="#4b95ef" clipPath="url(#water-glass-clip)" />
+                </svg>
+                <div className="tf-water-info">
+                  <div className="tf-water-meta"><span>DAILY RESET · {waterPercent}%</span><button type="button" onClick={() => changeWaterIntake(-1)} disabled={!waterEntries.length} aria-label="Undo last water entry">↶</button></div>
+                  <strong>{waterTotal.toLocaleString("en-US")} ml</strong>
+                  <b>{waterRemaining.toLocaleString("en-US")} ml left</b>
+                  <span className="tf-water-goal">Goal · {WATER_GOAL_ML.toLocaleString("en-US")} ml</span>
+                </div>
+                <div className="tf-water-actions" aria-label="Add water">
+                  {[150, 250, 500].map((amount) => <button className={amount === 250 ? "featured" : ""} key={amount} type="button" onClick={() => changeWaterIntake(amount)}>+{amount}</button>)}
+                </div>
+              </section>
             </section>
 
             {error && <div className="err tf-error" role="alert"><span>{error}</span><button className="retry" type="button" onClick={() => void refreshDashboard()}>Retry</button></div>}
+            </div>
 
+            {activeView === "calendar" && (
+              <section className="tf-page-view" aria-labelledby="calendar-view-title">
+                <header className="tf-view-heading">
+                  <div>
+                    <h1 id="calendar-view-title">Calendar</h1>
+                    <p>Browse your schedule by day, week, or month.</p>
+                  </div>
+                </header>
+                {error && <div className="err tf-error" role="alert"><span>{error}</span><button className="retry" type="button" onClick={() => void refreshDashboard()}>Retry</button></div>}
             {loading && !tasks.length ? (
               <div className="dashboard-loading tf-loading" role="status">Loading your tasks…</div>
             ) : error && !tasks.length ? (
               <div className="dashboard-empty tf-loading">Your calendar could not load. Check the database connection and retry.</div>
             ) : (
-              <>
                 <div className="tf-calendar-layout">
                   <aside className="tf-calendar-sidebar">
                     <section className="tf-mini-calendar dashboard-card" aria-label="Choose a date">
@@ -973,15 +1195,6 @@ export default function Page() {
                       </div>
                     </section>
 
-                    <section className="tf-side-list dashboard-card">
-                      <div className="tf-side-title"><h2>{selectedCalendarDay === today ? "Today’s tasks" : formatDate(selectedCalendarDay)}</h2><span>{selectedDayTasks.length}</span></div>
-                      {selectedDayTasks.length ? selectedDayTasks.slice(0, 6).map((task) => (
-                        <button className={`tf-side-task ${task.status === "Done" ? "is-done" : ""}`} key={task.id} type="button" onClick={() => void toggleTask(task)}>
-                          <i className={`tf-task-dot ${task.priority.toLowerCase()}`} /><span>{task.title}</span>{task.time && <small>{formatTime(task.time)}</small>}<b>{task.status === "Done" ? "✓" : "○"}</b>
-                        </button>
-                      )) : <p className="tf-muted-note">No tasks due on this date.</p>}
-                    </section>
-
                     <section className="tf-side-list tf-categories dashboard-card">
                       <div className="tf-side-title"><h2>Task lists</h2><button type="button" onClick={() => setSelectedCategory("")}>All</button></div>
                       <button type="button" className={`tf-category-row ${!selectedCategory ? "chosen" : ""}`} onClick={() => setSelectedCategory("")}><i /> All tasks <b>{taskStats?.totalTasks ?? 0}</b></button>
@@ -990,9 +1203,14 @@ export default function Page() {
                     </section>
                   </aside>
 
-                  <section className={`tf-schedule dashboard-card ${calendarView === "Monthly" ? "is-monthly" : ""}`} id="calendar" aria-label={`${calendarView} task calendar`}>
+                  <section className={`tf-schedule dashboard-card ${calendarView === "Monthly" ? "is-monthly" : ""}`} aria-label={`${calendarView} task calendar`}>
                     <div className="tf-schedule-heading">
                       <div><p className="tf-kicker">TASK SCHEDULE</p><h2>{plannerTitle}</h2></div>
+                      <nav className="tf-view-tabs" aria-label="Calendar view">
+                        {(["Daily", "Weekly", "Monthly"] as const).map((view) => (
+                          <button key={view} type="button" className={calendarView === view ? "active" : ""} onClick={() => setCalendarView(view)}>{view}</button>
+                        ))}
+                      </nav>
                       <div className="tf-schedule-controls"><button type="button" onClick={() => { setCalendarView("Weekly"); setSelectedCalendarDay(today); setCalendarMonth(dateFromKey(today)); }}>Today</button><button type="button" onClick={() => movePlanner(-1)} aria-label="Previous period">‹</button><button type="button" onClick={() => movePlanner(1)} aria-label="Next period">›</button></div>
                     </div>
                     <div className={`tf-planner-grid view-${calendarView.toLowerCase()}`}>
@@ -1013,10 +1231,19 @@ export default function Page() {
                     {taskStats?.datedTaskCount === 0 && <div className="tf-empty-calendar">No due dates yet. Add a due date to place a task on this calendar.</div>}
                   </section>
                 </div>
+            )}
+              </section>
+            )}
 
-
-                <section className={`tf-bottom-grid tf-work-grid ${showTasksPanel !== showAssistantPanel ? "single-panel" : ""}`} hidden={!showTasksPanel && !showAssistantPanel}>
-                  {showTasksPanel && (
+            {activeView === "tasks" && (
+              <section className="tf-page-view" aria-label="Tasks">
+                {error && <div className="err tf-error" role="alert"><span>{error}</span><button className="retry" type="button" onClick={() => void refreshDashboard()}>Retry</button></div>}
+                {loading && !tasks.length ? (
+                  <div className="dashboard-loading tf-loading" role="status">Loading your tasks…</div>
+                ) : error && !tasks.length ? (
+                  <div className="dashboard-empty tf-loading">Your tasks could not load. Check the connection and retry.</div>
+                ) : (
+                  <section className="tf-bottom-grid tf-work-grid single-panel">
                     <TaskListPanel
                       tasks={tasks}
                       taskTotal={taskTotal}
@@ -1027,29 +1254,34 @@ export default function Page() {
                       onSearch={setSearchTerm}
                       onLoadMore={() => void loadTasks(true)}
                       onToggleTask={(task) => void toggleTask(task)}
-                      onEditTask={openTaskEditor} />
-                  )}
-                  {showAssistantPanel && (
-                    <AssistantPanel
-                      messages={messages}
-                      conversations={conversations}
-                      selectedConversationId={selectedConversationId}
-                      conversationsLoading={conversationsLoading}
-                      agentBusy={agentBusy}
-                      draft={draft}
-                      chatLogRef={chatLogRef}
-                      chatInputRef={chatInputRef}
-                      onDraft={setDraft}
-                      onSubmit={submitChat}
-                      onSelectConversation={(conversationId) => void loadConversation(conversationId)}
-                      onNewConversation={() => void createConversation()}
-                      onConfirmDeletion={(confirmation) => void confirmDeletion(confirmation)}
-                      onCancelDeletion={(token) => void cancelDeletion(token)}
+                      onEditTask={openTaskEditor}
+                      onClose={() => navigateToView("dashboard")}
                     />
-                  )}
-                </section>
+                  </section>
+                )}
+              </section>
+            )}
 
-              </>
+            {activeView === "assistant" && (
+              <section className="tf-bottom-grid tf-work-grid single-panel tf-page-view" aria-label="AI assistant">
+                <AssistantPanel
+                  messages={messages}
+                  conversations={conversations}
+                  selectedConversationId={selectedConversationId}
+                  conversationsLoading={conversationsLoading}
+                  agentBusy={agentBusy}
+                  draft={draft}
+                  chatLogRef={chatLogRef}
+                  chatInputRef={chatInputRef}
+                  onDraft={setDraft}
+                  onSubmit={submitChat}
+                  onSelectConversation={(conversationId) => void loadConversation(conversationId)}
+                  onNewConversation={() => void createConversation()}
+                  onConfirmDeletion={(confirmation) => void confirmDeletion(confirmation)}
+                  onCancelDeletion={(token) => void cancelDeletion(token)}
+                  onClose={() => navigateToView("dashboard")}
+                />
+              </section>
             )}
           </main>
         </div>

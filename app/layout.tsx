@@ -14,7 +14,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Productivity Dashboard | Todo Agent",
+  title: "Productivity Dashboard",
   description: "Track task progress, deadlines, priorities, and activity.",
 };
 

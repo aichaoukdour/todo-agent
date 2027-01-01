@@ -20,6 +20,7 @@ export function TaskListPanel({
   onLoadMore,
   onToggleTask,
   onEditTask,
+  onClose,
 }: {
   tasks: Task[];
   taskTotal: number;
@@ -31,6 +32,7 @@ export function TaskListPanel({
   onLoadMore: () => void;
   onToggleTask: (task: Task) => void;
   onEditTask: (task: Task) => void;
+  onClose: () => void;
 }) {
   return (
     <article className="dashboard-card task-list-card" id="all-tasks">
@@ -48,6 +50,7 @@ export function TaskListPanel({
           aria-label="Search tasks"
         />
         <span>{tasks.length} of {taskTotal} shown</span>
+        <button type="button" className="tf-close-button" onClick={onClose} aria-label="Close task list">×</button>
       </div>
 
       <div className="tf-table-scroll">
@@ -149,6 +152,7 @@ export function AssistantPanel({
   onNewConversation,
   onConfirmDeletion,
   onCancelDeletion,
+  onClose,
 }: {
   messages: ChatMessage[];
   conversations: ConversationSummary[];
@@ -164,6 +168,7 @@ export function AssistantPanel({
   onNewConversation: () => void;
   onConfirmDeletion: (confirmation: Confirmation) => void;
   onCancelDeletion: (token: string) => void;
+  onClose: () => void;
 }) {
   return (
     <section
@@ -210,6 +215,7 @@ export function AssistantPanel({
         </div>
 
         <span className="online-dot" />
+        <button type="button" className="tf-close-button tf-chat-close" onClick={onClose} aria-label="Close assistant">×</button>
       </div>
 
       <div className="chat-log" ref={chatLogRef} aria-live="polite">

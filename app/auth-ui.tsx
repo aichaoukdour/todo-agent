@@ -28,7 +28,7 @@ export function AuthCard({
   return (
     <main className="auth-screen">
       <section className="auth-card" aria-labelledby={headingId}>
-        <p className="auth-kicker">TODO AGENT</p>
+        <p className="auth-kicker">WELCOME</p>
         <h1 id={headingId}>{title}</h1>
         {children}
       </section>
